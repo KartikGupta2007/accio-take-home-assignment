@@ -87,7 +87,11 @@ Riders silent for 60 seconds are skipped by every nearest-rider query and remove
 
 ### What if something crashes?
 
-An order that is READY without a rider is visible in Postgres. The sweep queues it again, so a lost job, a killed worker or a Redis that lost all its data only delays dispatch. The sweep is a loop inside the app, because a schedule stored in Redis would be lost with it. Riders reappear with their next ping. `test/resilience.test.ts` wipes Redis during a dispatch and cuts a Postgres connection inside a transaction.
+An order that is READY without a rider is visible in Postgres. The sweep queues it again, so a lost job, a killed worker or a Redis that lost all its data only delays dispatch. The sweep is a loop inside the app, because a schedule stored in Redis would be lost with it. Riders reappear with their next ping. 
+
+When Postgres restarts, requests wait for it for up to 10 seconds instead of failing, and an interrupted transaction runs again from the start. Only a commit whose answer was lost is not repeated, because it may have worked. After 10 seconds the answer is `503 UNAVAILABLE`.
+
+`test/resilience.test.ts` wipes Redis during a dispatch and cuts every Postgres connection under traffic.
 
 ## Live tracking
 
@@ -106,7 +110,7 @@ curl -N -H "Authorization: Bearer $TOKEN" $URL/api/orders/$ORDER/track
 
 Every event has the same data: `{type, order_id, status, rider: {id, location, online, last_seen_at}, eta_seconds, eta_at}`. Events have no `event:` name, so `EventSource.onmessage` receives all of them. The stream ends after DELIVERED or CANCELLED. An `EventSource` then reconnects by itself and gets 204, which stops it.
 
-The ETA adds the remaining preparation time, the rider's trip to the restaurant, 2 minutes of handover and the trip to the customer. It assumes 25 km/h and roads 1.3 times longer than a straight line. A rider at the door still shows 60 seconds, because 0 means delivered.
+The ETA adds the remaining preparation time, the rider's trip to the restaurant, 2 minutes of handover and the trip to the customer. A rider with several orders is assumed to drive to the nearest next stop, and each stop on the way counts. It assumes 25 km/h and roads 1.3 times longer than a straight line. A rider at the door still shows 60 seconds, because 0 means delivered.
 
 ## Payments
 
@@ -121,7 +125,7 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 `POST /api/support/ask` with `{question, order_id?}`. Without `order_id`, it uses the order id written in the question, or else the caller's latest order. The model can only call three tools that read the caller's own orders. Its answer is then checked in code: a claimed status must match a tool result, and every number must appear in one. If the check fails, or no model is reachable, a rule-based answer built from the same data is sent. The same happens when the model takes longer than 4 seconds or the order changes status while it writes. `status` and `eta_minutes` in the response always come from the database.
 
-Models are tried in this order: Groq, Gemini, rules. The check understands English, so answers are in English.
+`GROQ_API_KEYS` takes several keys and `GROQ_MODELS` several models. Groq limits each key and model separately, so every pair is a fallback: the first model on every key, then the next model, then the rules. A pair that is out of quota is skipped until Groq says it may be asked again. The check understands English, so answers are in English.
 
 `GET /api/ops/delays` (admin) lists late orders with a classified reason, such as `KITCHEN_DELAY` or `NO_RIDER_AVAILABLE`. It compares the time spent in each stage with a budget. No model is involved.
 
@@ -146,4 +150,4 @@ Models are tried in this order: Groq, Gemini, rules. The check understands Engli
 - An accepted order is not taken back if the rider then disappears. Ops sees it as `RIDER_OFFLINE`.
 - `REFUND_DUE` is only a marker. No refund is sent.
 - Tokens last one day and cannot be revoked.
-- Trips use straight-line distance, without traffic. The ETA of a batched order ignores the other stop.
+- Trips use straight-line distance, without traffic.

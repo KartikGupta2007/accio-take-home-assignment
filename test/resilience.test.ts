@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { startApp, until } from './helpers.ts'
@@ -8,15 +9,38 @@ const { redis } = await import('../src/redis.ts')
 const { tx } = await import('../src/db.ts')
 const near = { lat: 12.9716, lng: 77.5946 }
 
-test('a Postgres connection lost inside a transaction does not end the process', async () => {
-  const doomed = tx(async (db) => {
+test('a transaction that loses its Postgres connection runs again', async () => {
+  let runs = 0
+  const result = await tx(async (db) => {
     const { rows } = await db.query('SELECT pg_backend_pid() AS pid')
-    await t.pool.query('SELECT pg_terminate_backend($1)', [rows[0].pid])
+    if (++runs === 1) await t.pool.query('SELECT pg_terminate_backend($1)', [rows[0].pid])
     await sleep(100)
-    await db.query('SELECT 1')
+    return (await db.query('SELECT 42 AS answer')).rows[0].answer
   })
-  await assert.rejects(doomed)
-  assert.equal((await t.api('GET', '/healthz')).status, 200)
+  assert.deepEqual([result, runs], [42, 2])
+})
+
+test('requests wait while Postgres drops every connection', async () => {
+  const { restaurants: [restaurant], customers } = (await t.actors({ customers: 10, near })) as any
+  let cutting = true
+  const cuts = (async () => {
+    for (let i = 0; i < 10; i++) {
+      await t.pool.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()')
+      await sleep(50)
+    }
+    cutting = false
+  })()
+  const statuses = new Set<number>()
+  const client = async (customer: any) => {
+    while (cutting) {
+      const body = { restaurant_id: restaurant.id, items: [{ name: 'Dosa' }] }
+      const order = await t.api('POST', '/api/orders', customer.token, body, { 'idempotency-key': randomUUID() })
+      const read = await t.api('GET', `/api/orders/${order.body.id}`, customer.token)
+      for (const { status } of [order, read]) statuses.add(status)
+    }
+  }
+  await Promise.all([cuts, ...customers.map(client)])
+  assert.ok([...statuses].every((s) => s < 300), `statuses were ${[...statuses]}`)
 })
 
 test('dispatch recovers after Redis loses everything', async () => {

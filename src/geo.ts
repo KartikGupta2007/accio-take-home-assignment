@@ -30,27 +30,46 @@ const AT_THE_DOOR_S = 60
 
 const travelS = (a: LatLng, b: LatLng) => (distanceM(a, b) * ROAD_FACTOR) / SPEED_MPS
 
-export type EtaInput = {
-  status: string
-  pickup: LatLng
-  drop: LatLng
+export type Trip = { status: string; pickup: LatLng; drop: LatLng }
+
+/** Seconds until the rider delivers `order`, when they always drive to the nearest stop of all orders they hold. */
+function routeS(start: LatLng, order: Trip, others: Trip[]) {
+  const open = [order, ...others].map((trip) => ({ trip, aboard: trip.status === 'PICKED_UP' }))
+  const stopOf = (o: (typeof open)[number]) => (o.aboard ? o.trip.drop : o.trip.pickup)
+  let at = start
+  let seconds = 0
+  for (;;) {
+    const next = open.reduce((a, b) => (distanceM(at, stopOf(b)) < distanceM(at, stopOf(a)) ? b : a))
+    seconds += travelS(at, stopOf(next))
+    at = stopOf(next)
+    if (next.aboard) {
+      if (next.trip === order) return seconds
+      open.splice(open.indexOf(next), 1)
+    } else {
+      // One stop at a restaurant collects every order that waits there.
+      for (const o of open) if (distanceM(o.trip.pickup, at) < 1) o.aboard = true
+    }
+    seconds += HANDOVER_S
+  }
+}
+
+export type EtaInput = Trip & {
   prep_minutes: number
   accepted_at: Date | null
   rider: LatLng | null
+  /** The other orders this rider holds now. */
+  other_orders?: Trip[] | null
 }
 
-/**
- * Seconds until delivery, or null when the order is cancelled.
- * shortcut: a batched order ignores the other drop on the route; add stop sequencing when batches exceed 2 orders.
- */
+/** Seconds until delivery, or null when the order is cancelled. */
 export function etaSeconds(o: EtaInput, now = Date.now()): number | null {
   if (o.status === 'CANCELLED') return null
   if (o.status === 'DELIVERED') return 0
-  if (o.status === 'PICKED_UP') return Math.max(AT_THE_DOOR_S, Math.round(travelS(o.rider ?? o.pickup, o.drop)))
+  if (o.status === 'PICKED_UP' || (o.status === 'READY' && o.rider))
+    return Math.max(AT_THE_DOOR_S, Math.round(routeS(o.rider ?? o.pickup, o, o.other_orders ?? [])))
 
-  const reachRestaurant = o.rider ? travelS(o.rider, o.pickup) : FIND_RIDER_S
   let prep = 0
   if (o.status === 'PLACED') prep = o.prep_minutes * 60
   if (o.status === 'ACCEPTED') prep = Math.max(0, o.prep_minutes * 60 - (now - (o.accepted_at?.getTime() ?? now)) / 1000)
-  return Math.round(prep + reachRestaurant + HANDOVER_S + travelS(o.pickup, o.drop))
+  return Math.round(prep + FIND_RIDER_S + HANDOVER_S + travelS(o.pickup, o.drop))
 }

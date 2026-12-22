@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { config } from './config.ts'
 
@@ -10,23 +11,52 @@ pool.on('error', (err) => console.error('idle postgres client failed', err.messa
 // The pool only watches idle clients. Without this, a connection lost inside a transaction ends the process.
 pool.on('connect', (client) => client.on('error', (err) => console.error('postgres client failed', err.message)))
 
-export type Db = Pick<pg.PoolClient, 'query'>
+const OUTAGE_CODES = new Set(['57P01', '57P03', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'])
 
-export async function tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
-  const client = await pool.connect()
-  let broken: Error | undefined
-  try {
-    await client.query('BEGIN')
-    const result = await fn(client)
-    await client.query('COMMIT')
-    return result
-  } catch (err) {
-    await client.query('ROLLBACK').catch((e: Error) => (broken = e))
-    throw err
-  } finally {
-    client.release(broken)
+/** True when Postgres is away, for example while it restarts. False when it answered with an error. */
+export const isOutage = (err: unknown) =>
+  err instanceof Error &&
+  (OUTAGE_CODES.has((err as { code?: string }).code ?? '') || /^Connection terminated|not queryable/.test(err.message))
+
+/** A restart takes a few seconds, so work waits for it instead of failing. */
+async function untilBack<T>(work: () => Promise<T>): Promise<T> {
+  const giveUpAt = Date.now() + 10_000
+  for (;;) {
+    try {
+      return await work()
+    } catch (err) {
+      if (!isOutage(err) || Date.now() > giveUpAt) throw err
+    }
+    await sleep(200)
   }
 }
+
+// Every single statement may wait and run again. Writes outside a transaction must therefore be safe to repeat.
+const query = pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>
+pool.query = ((...args: unknown[]) => untilBack(() => query(...args))) as typeof pool.query
+
+export type Db = Pick<pg.PoolClient, 'query'>
+
+/** Runs `fn` in a transaction. After an outage it runs again from the start, so it may only touch the database. */
+export const tx = <T>(fn: (db: Db) => Promise<T>): Promise<T> =>
+  untilBack(async () => {
+    const client = await pool.connect()
+    let broken: Error | undefined
+    let committing = false
+    try {
+      await client.query('BEGIN')
+      const result = await fn(client)
+      committing = true
+      await client.query('COMMIT')
+      return result
+    } catch (err) {
+      await client.query('ROLLBACK').catch((e: Error) => (broken = e))
+      // The commit may have worked, so this error must not lead to a second run.
+      throw committing ? new Error('The outcome of the commit is unknown', { cause: err }) : err
+    } finally {
+      client.release(broken)
+    }
+  })
 
 export async function migrate() {
   const sql = await readFile(new URL('./schema.sql', import.meta.url), 'utf8')

@@ -3,7 +3,7 @@ import type { App } from './app.ts'
 import { requireRole } from './auth.ts'
 import { pool } from './db.ts'
 import { errors } from './errors.ts'
-import { etaSeconds } from './geo.ts'
+import { type EtaInput, etaSeconds } from './geo.ts'
 import { isOnline, lastPositions, type RiderPosition } from './locations.ts'
 import { type Order, SELECT_ORDER } from './orders.ts'
 
@@ -24,7 +24,8 @@ type Input = Pick<
   Order,
   | 'status' | 'pickup' | 'drop' | 'prep_minutes' | 'promised_at' | 'placed_at' | 'paid_at' | 'accepted_at'
   | 'ready_at' | 'assigned_at' | 'picked_up_at' | 'delivered_at'
->
+> &
+  Pick<EtaInput, 'other_orders'>
 
 const MINUTE = 60_000
 
@@ -35,7 +36,7 @@ export function explainDelay(o: Input, missedOffers: number, rider: RiderPositio
   const minutesLate = eta === null ? 0 : Math.max(0, Math.round((arrival - o.promised_at.getTime()) / MINUTE))
   if (minutesLate === 0) return { is_late: false, minutes_late: 0, primary_reason: null, reasons: [] }
 
-  const trip = (etaSeconds({ ...o, status: 'PICKED_UP', rider: o.pickup }) ?? 0) / 60
+  const trip = (etaSeconds({ ...o, status: 'PICKED_UP', rider: o.pickup, other_orders: null }) ?? 0) / 60
   const stages: [Reason, start: Date | null, end: Date | null, budgetMinutes: number][] = [
     ['PAYMENT_PENDING', o.placed_at, o.paid_at, 3],
     ['RESTAURANT_SLOW_TO_ACCEPT', o.paid_at, o.accepted_at, 3],

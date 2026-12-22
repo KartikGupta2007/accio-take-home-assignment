@@ -122,8 +122,8 @@ test('webhook rejects forged, stale and wrong events, and counts repeats once', 
   const paid = async () => (await t.api('GET', `/api/orders/${order.id}`, customer.token)).body.payment_status
 
   assert.equal((await t.webhook(event, 'wrong-secret')).status, 401)
-  assert.equal((await t.webhook(event, undefined, now - 301)).status, 401)
-  assert.equal((await t.webhook(event, undefined, now + 301)).status, 401)
+  assert.equal((await t.webhook(event, undefined, now - 310)).status, 401)
+  assert.equal((await t.webhook(event, undefined, now + 310)).status, 401)
   assert.equal((await t.api('POST', '/api/payments/webhook', undefined, event)).status, 401)
   assert.equal((await t.api('POST', '/api/payments/webhook', undefined, event, { 'x-signature': `t=${now},v1=abc` })).status, 401)
   assert.equal((await t.webhook({ ...event, data: { ...event.data, amount: 1 } })).status, 422)

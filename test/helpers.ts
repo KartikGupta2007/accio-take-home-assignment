@@ -30,7 +30,6 @@ export async function startApp(name: string, redisDb: number, env: Record<string
     ADMIN_EMAIL: 'admin@test.dev',
     ADMIN_PASSWORD: 'admin-password',
     GROQ_API_KEYS: '',
-    GEMINI_API_KEY: '',
     LOG_LEVEL: 'fatal',
     ...env,
   })

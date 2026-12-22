@@ -6,7 +6,7 @@ import { anyRole, requireRole, type Role, type User } from './auth.ts'
 import { type Db, pool, tx } from './db.ts'
 import { requestDispatch } from './dispatch.ts'
 import { AppError, errors, forbidden, notFound } from './errors.ts'
-import { etaSeconds, latLng, type LatLng } from './geo.ts'
+import { etaSeconds, latLng, type LatLng, type Trip } from './geo.ts'
 import { isOnline, lastPosition, type RiderPosition } from './locations.ts'
 import { announceOrder } from './redis.ts'
 
@@ -45,12 +45,19 @@ export type Order = {
   picked_up_at: Date | null
   delivered_at: Date | null
   cancelled_at: Date | null
+  other_orders: Trip[] | null
 }
 
 export const SELECT_ORDER = `
   SELECT o.*, r.prep_minutes,
          json_build_object('lat', r.lat, 'lng', r.lng) AS pickup,
-         json_build_object('lat', o.drop_lat, 'lng', o.drop_lng) AS drop
+         json_build_object('lat', o.drop_lat, 'lng', o.drop_lng) AS drop,
+         (SELECT json_agg(json_build_object(
+                   'status', b.status,
+                   'pickup', json_build_object('lat', p.lat, 'lng', p.lng),
+                   'drop', json_build_object('lat', b.drop_lat, 'lng', b.drop_lng)))
+          FROM orders b JOIN restaurants p ON p.id = b.restaurant_id
+          WHERE b.rider_id = o.rider_id AND b.id <> o.id AND b.status IN ('READY', 'PICKED_UP')) AS other_orders
   FROM orders o JOIN restaurants r ON r.id = o.restaurant_id`
 
 export async function findOrder(id: string, db: Db = pool, lock = ''): Promise<Order | undefined> {

@@ -92,6 +92,13 @@ test('a second order from the same restaurant is batched to the rider on that ro
   const second = await t.readyOrder(customer, restaurant, { drop: north(drop, 300) })
   const offer = await firstOffer(busy, second.id)
   assert.equal(offer.batched, true)
+
+  const eta = async () => (await t.api('GET', `/api/orders/${second.id}`, customer.token)).body.eta_seconds
+  await t.accept(busy, offer.offer_id)
+  for (const order of [first, second]) await t.setStatus(order, busy, 'PICKED_UP')
+  const withStop = await eta()
+  await t.setStatus(first, busy, 'DELIVERED')
+  assert.ok(Math.abs(withStop - (await eta()) - 120) <= 1) // the first drop is on the way, so it costs only the handover
 })
 
 test('surge widens the search when orders outnumber riders', async () => {

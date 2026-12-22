@@ -59,13 +59,19 @@ test('race: one rider with one free slot and many offers cannot exceed capacity'
   assert.equal((await t.offersOf(rider)).length, 1)
 
   // Forge the state that the reservation normally prevents: a live offer for every order.
-  await t.pool.query(`UPDATE offers SET status = 'EXPIRED' WHERE rider_id = $1`, [rider.id])
-  const { rows } = await t.pool.query(
-    `INSERT INTO offers (order_id, rider_id, distance_m, expires_at)
-     SELECT unnest($1::uuid[]), $2, 1, now() + interval '1 minute' ON CONFLICT DO NOTHING RETURNING id`,
-    [orders.map((o) => o.id), rider.id],
-  )
-  assert.ok(rows.length >= 4)
+  // The orders are locked first, as everywhere in the app, because the dispatcher is still running.
+  const { tx } = await import('../src/db.ts')
+  const ids = orders.map((o) => o.id)
+  const rows = await tx(async (db) => {
+    await db.query('SELECT 1 FROM orders WHERE id = ANY($1) ORDER BY id FOR UPDATE', [ids])
+    await db.query(`UPDATE offers SET status = 'EXPIRED' WHERE rider_id = $1`, [rider.id])
+    const forged = await db.query(
+      `INSERT INTO offers (order_id, rider_id, distance_m, expires_at)
+       SELECT unnest($1::uuid[]), $2, 1, now() + interval '1 minute' RETURNING id`,
+      [ids, rider.id],
+    )
+    return forged.rows
+  })
   const results = await Promise.all(rows.map((r) => t.accept(rider, r.id)))
   assert.equal(results.filter((r) => r.status === 200).length, 1)
   assert.ok(results.filter((r) => r.status !== 200).every((r) => r.body.error.code === 'RIDER_FULL'))

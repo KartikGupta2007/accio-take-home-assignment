@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 const optional = z.string().optional().transform((v) => v || undefined)
+const list = (fallback: string) => z.string().default(fallback).transform((v) => v.split(',').map((item) => item.trim()).filter(Boolean))
 
 export const config = z
   .object({
@@ -12,10 +13,8 @@ export const config = z
     EVAL_HOOKS: z.stringbool().default(false),
     ADMIN_EMAIL: optional,
     ADMIN_PASSWORD: optional,
-    GROQ_API_KEYS: z.string().default('').transform((v) => v.split(',').map((k) => k.trim()).filter(Boolean)),
-    GROQ_MODEL: z.string().default('openai/gpt-oss-120b'),
-    GEMINI_API_KEY: optional,
-    GEMINI_MODEL: z.string().default('gemini-helium'),
+    GROQ_API_KEYS: list(''),
+    GROQ_MODELS: list('openai/gpt-oss-120b,openai/gpt-oss-20b'),
     // The brief fixes these two. They are settings only so that tests need not wait.
     OFFER_TTL_MS: z.coerce.number().default(30_000),
     RIDER_OFFLINE_MS: z.coerce.number().default(60_000),

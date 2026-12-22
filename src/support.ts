@@ -40,7 +40,7 @@ async function statusFacts(order: Order) {
     payment_status: order.payment_status,
     rider_assigned: order.rider_id !== null,
     rider_online: view.rider?.online ?? null,
-    eta_minutes: minutes(view.eta_seconds),
+    minutes_until_delivery: minutes(view.eta_seconds),
   }
 }
 
@@ -55,7 +55,7 @@ type Delay = Awaited<ReturnType<typeof delayFacts>>
 /** The answer when no model is available, or when the model's answer fails the check below. */
 export function ruleAnswer(f: Facts, d: Delay) {
   const parts = [f.meaning]
-  if (f.status !== 'DELIVERED' && f.eta_minutes) parts.push(`It should arrive in about ${f.eta_minutes} minutes.`)
+  if (f.status !== 'DELIVERED' && f.minutes_until_delivery) parts.push(`It should arrive in about ${f.minutes_until_delivery} minutes.`)
   if (d.is_late) {
     const verb = f.status === 'DELIVERED' ? 'was' : 'is running'
     parts.push(`It ${verb} about ${d.minutes_late} minutes late. Reason: ${d.reasons[0]!.detail.toLowerCase()}.`)
@@ -112,7 +112,6 @@ const TOOLS = [
 
 const SYSTEM = `You are the support assistant of Tomato, a food delivery service. You answer questions about orders.
 Call a tool before you answer. State only what the tool results say: never guess a status, a time or a reason.
-eta_minutes is the time until the food reaches the customer, not until it is ready.
 For "where is my order" use get_order_status. For "why is it late" use get_delay_reasons and get_order_status.
 If the order is not late, say so. If the question is not about an order, say you can only help with orders.
 Answer in English, in at most three short, friendly sentences. Write numbers as digits. Do not show ids or status codes.
@@ -134,34 +133,35 @@ const completion = z.object({
       z.object({
         message: z.object({
           content: z.string().nullish(),
-          // Loose: Gemini attaches signatures to tool calls and wants them back unchanged.
-          tool_calls: z.array(z.looseObject({ id: z.string(), function: z.object({ name: z.string(), arguments: z.string() }) })).nullish(),
+          tool_calls: z
+            .array(z.object({ id: z.string(), type: z.literal('function'), function: z.object({ name: z.string(), arguments: z.string() }) }))
+            .nullish(),
         }),
       }),
     )
     .min(1),
 })
 
-type Provider = { name: string; url: string; key: string; model: string }
+type Route = { key: string; model: string }
 
-const groq: Provider[] = config.GROQ_API_KEYS.map((key) => ({
-  name: 'groq', url: 'https://api.groq.com/openai/v1/chat/completions', key, model: config.GROQ_MODEL,
-}))
-const gemini: Provider[] = config.GEMINI_API_KEY
-  ? [{
-      name: 'gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      key: config.GEMINI_API_KEY, model: config.GEMINI_MODEL,
-    }]
-  : []
+const busyUntil = new Map<string, number>()
+const routeId = (r: Route) => `${r.model} ${r.key}`
 
 let turn = 0
-/** Starts with a different Groq key each time; Gemini is the backup. */
-function providers() {
-  const start = turn++ % Math.max(groq.length, 1)
-  return [...groq.slice(start), ...groq.slice(0, start), ...gemini]
+/**
+ * Groq limits every key and model separately, so each pair is one more fallback. The best model is tried on every
+ * key before the next model. Each question starts with a different key, and routes that are out of quota are skipped.
+ */
+function routes(): Route[] {
+  const keys = config.GROQ_API_KEYS
+  const start = turn++ % Math.max(keys.length, 1)
+  const rotated = [...keys.slice(start), ...keys.slice(0, start)]
+  return config.GROQ_MODELS.flatMap((model) => rotated.map((key) => ({ key, model }))).filter(
+    (r) => (busyUntil.get(routeId(r)) ?? 0) < Date.now(),
+  )
 }
 
-async function askModel(provider: Provider, user: User, order: Order, question: string, signal: AbortSignal) {
+async function askModel(route: Route, user: User, order: Order, question: string, signal: AbortSignal) {
   const messages: unknown[] = [
     { role: 'system', content: SYSTEM },
     { role: 'user', content: `Order in question: ${order.id}\nQuestion: ${question}` },
@@ -169,13 +169,15 @@ async function askModel(provider: Provider, user: User, order: Order, question: 
   const results: string[] = []
   const tools: string[] = []
   for (let round = 0; round < 4; round++) {
-    const res = await fetch(provider.url, {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: { authorization: `Bearer ${provider.key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: provider.model, messages, tools: TOOLS, reasoning_effort: 'low' }),
+      headers: { authorization: `Bearer ${route.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: route.model, messages, tools: TOOLS, reasoning_effort: 'low' }),
       signal,
     })
-    if (!res.ok) throw new Error(`${provider.name} returned ${res.status}`)
+    if (res.status === 429 || res.status === 401)
+      busyUntil.set(routeId(route), Date.now() + (Number(res.headers.get('retry-after')) || 60) * 1_000)
+    if (!res.ok) throw new Error(`${route.model} returned ${res.status}`)
     const { content, tool_calls: calls } = completion.parse(await res.json()).choices[0]!.message
     if (!calls?.length) return { answer: content?.trim() ?? '', results, tools }
     messages.push({ role: 'assistant', content: content ?? null, tool_calls: calls })
@@ -186,19 +188,20 @@ async function askModel(provider: Provider, user: User, order: Order, question: 
       messages.push({ role: 'tool', tool_call_id: call.id, content: result })
     }
   }
-  throw new Error(`${provider.name} did not finish`)
+  throw new Error(`${route.model} did not finish`)
 }
 
 async function answer(user: User, order: Order, question: string) {
   // Many HTTP clients give up after 5 seconds, so the rules take over before that.
   const signal = AbortSignal.timeout(4_000)
-  for (const provider of providers()) {
+  for (const route of routes()) {
     if (signal.aborted) break
     try {
-      const reply = await askModel(provider, user, order, question, signal)
+      // One slow route must leave time for the next one.
+      const reply = await askModel(route, user, order, question, AbortSignal.any([signal, AbortSignal.timeout(2_500)]))
       if (reply.answer && isGrounded(reply.answer, reply.results))
-        return { answer: reply.answer, source: provider.name, tools_used: reply.tools }
-      console.warn(`support: ${provider.name} answer failed the grounding check`)
+        return { answer: reply.answer, source: 'groq', tools_used: reply.tools }
+      console.warn(`support: ${route.model} answer failed the grounding check`)
       break
     } catch (err) {
       console.warn('support:', err instanceof Error ? err.message : err)
@@ -234,7 +237,7 @@ export function supportRoutes(app: App) {
             is_late: z.boolean(),
             delay_reasons: z.array(z.string()),
             tools_used: z.array(z.string()),
-            source: z.string().describe('groq, gemini or rules'),
+            source: z.string().describe('groq or rules'),
           }),
           ...errors,
         },
@@ -258,7 +261,7 @@ export function supportRoutes(app: App) {
         ...reply,
         order_id: order.id,
         status: facts.status,
-        eta_minutes: facts.eta_minutes,
+        eta_minutes: facts.minutes_until_delivery,
         is_late: delay.is_late,
         delay_reasons: delay.reasons.map((r) => r.code),
       }

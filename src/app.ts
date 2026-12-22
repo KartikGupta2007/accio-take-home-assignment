@@ -7,7 +7,7 @@ import { jsonSchemaTransform, serializerCompiler, validatorCompiler, type ZodTyp
 import { z } from 'zod'
 import { authRoutes } from './auth.ts'
 import { config } from './config.ts'
-import { pool } from './db.ts'
+import { isOutage, pool } from './db.ts'
 import { delayRoutes } from './delays.ts'
 import { dispatchRoutes } from './dispatch.ts'
 import { AppError } from './errors.ts'
@@ -67,6 +67,8 @@ export async function buildApp(): Promise<App> {
           details: err.validation.map((v) => ({ path: v.instancePath, message: v.message })),
         },
       })
+    if (isOutage(err))
+      return reply.code(503).send({ error: { code: 'UNAVAILABLE', message: 'The database is restarting. Try again in a few seconds.' } })
     // Postgres class 22: the value itself is unusable, for example text that contains a NUL character.
     if (err.code?.length === 5 && err.code.startsWith('22'))
       return reply.code(400).send({ error: { code: 'VALIDATION_ERROR', message: 'A field contains an unsupported value' } })

@@ -2,7 +2,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { startApp } from './helpers.ts'
 
-const t = await startApp('support', 4)
+// Groq is replaced, so that tests need no key and no network. Without a reply here, every call fails and rules answer.
+let groq = (_key: string, _model: string, _round: number) => new Response('', { status: 500 })
+const realFetch = globalThis.fetch
+globalThis.fetch = async (url, init) => {
+  if (!String(url).startsWith('https://api.groq.com/')) return realFetch(url, init)
+  const { model, messages } = JSON.parse(String(init!.body))
+  return groq(new Headers(init!.headers).get('authorization')!.replace('Bearer ', ''), model, messages.length)
+}
+
+const t = await startApp('support', 4, { GROQ_API_KEYS: 'key1,key2', GROQ_MODELS: 'big,small' })
 const { explainDelay } = await import('../src/delays.ts')
 const { isGrounded } = await import('../src/support.ts')
 const { restaurants: [restaurant], customers: [customer, stranger] } = (await t.actors({ customers: 2 })) as any
@@ -24,6 +33,32 @@ test('answers follow the real status', async () => {
   await t.place(customer, restaurant)
   assert.equal((await ask({ question: `Where is my order ${order.id}?` })).body.order_id, order.id)
   assert.equal((await ask({ question: '' })).status, 400)
+})
+
+test('every Groq key and model is a fallback, and a used-up one is not asked again', async () => {
+  const order = await t.place(customer, restaurant)
+  const calls: string[] = []
+  const message = (body: object) => Response.json({ choices: [{ message: body }] })
+  const tool = { id: 'c1', type: 'function', function: { name: 'get_order_status', arguments: JSON.stringify({ order_id: order.id }) } }
+  groq = (key, model, round) => {
+    if (round === 2) calls.push(`${model} ${key}`)
+    if (`${model} ${key}` !== 'small key2') return new Response('', { status: 429, headers: { 'retry-after': '600' } })
+    return message(round === 2 ? { tool_calls: [tool] } : { content: 'We are waiting for your payment.' })
+  }
+  const first = (await ask({ question: 'Where is it?', order_id: order.id })).body
+  assert.deepEqual([first.source, first.answer], ['groq', 'We are waiting for your payment.'])
+  assert.deepEqual(calls.slice(0, 2).sort(), ['big key1', 'big key2'])
+  assert.equal(calls.at(-1), 'small key2')
+
+  calls.length = 0
+  await ask({ question: 'Where is it?', order_id: order.id })
+  await ask({ question: 'Where is it?', order_id: order.id })
+  assert.ok(!calls.some((c) => c.startsWith('big')), `asked again: ${calls}`)
+
+  groq = () => message({ content: 'It was delivered.' })
+  const invented = (await ask({ question: 'Where is it?', order_id: order.id })).body
+  assert.equal(invented.source, 'rules')
+  assert.match(invented.answer, /payment/)
 })
 
 test('ops sees late orders with a reason', async () => {
@@ -65,7 +100,7 @@ test('each delay stage has its own reason', () => {
 })
 
 test('the grounding check blocks invented statuses and numbers', () => {
-  const facts = (status: string) => [`{"status":"${status}","eta_minutes":12}`]
+  const facts = (status: string) => [`{"status":"${status}","minutes_until_delivery":12}`]
   const ok = (status: string, text: string) => assert.equal(isGrounded(text, facts(status)), true, `${status}: ${text}`)
   const bad = (status: string, text: string) => assert.equal(isGrounded(text, facts(status)), false, `${status}: ${text}`)
   ok('READY', 'Your food is ready and a rider is on the way to the restaurant. It should arrive in about 12 minutes.')
