@@ -15,7 +15,7 @@ import { evalRoutes } from './eval.ts'
 import { locationRoutes } from './locations.ts'
 import { orderRoutes } from './orders.ts'
 import { paymentRoutes } from './payments.ts'
-import { redis } from './redis.ts'
+import { limiterRedis, redis } from './redis.ts'
 import { supportRoutes } from './support.ts'
 import { TRACK_URL, trackingRoutes } from './tracking.ts'
 
@@ -32,7 +32,6 @@ const createServer = () =>
     // Trust only the hosting proxy directly in front of us, so a client cannot fake its IP address.
     trustProxy: (_address: string, hop: number) => hop === 0,
     bodyLimit: 64 * 1024,
-    forceCloseConnections: true,
     // Requests that Node cannot parse never become a request object.
     clientErrorHandler: (err: NodeJS.ErrnoException, socket) => {
       const [status, message] =
@@ -61,6 +60,11 @@ export async function buildApp(): Promise<App> {
   app.addHook('onRequest', async (req) => {
     if (!Number(req.headers['content-length']) && !req.headers['transfer-encoding']) delete req.headers['content-type']
   })
+  // Running requests may finish on shutdown. Their connections then turn idle and must not keep the process alive.
+  app.addHook('preClose', async () => {
+    const timer = setInterval(() => app.server.closeIdleConnections(), 100)
+    app.server.once('close', () => clearInterval(timer))
+  })
   app.setValidatorCompiler(validatorCompiler)
   app.setSerializerCompiler(serializerCompiler)
 
@@ -76,7 +80,7 @@ export async function buildApp(): Promise<App> {
         },
       })
     if (isUnavailable(err))
-      return reply.code(503).send({ error: { code: 'UNAVAILABLE', message: 'The database is busy or restarting. Try again in a few seconds.' } })
+      return reply.code(503).send({ error: { code: 'UNAVAILABLE', message: 'A database is busy or restarting. Try again in a few seconds.' } })
     // Postgres class 22: the value itself is unusable, for example text that contains a NUL character.
     if (err.code?.length === 5 && err.code.startsWith('22'))
       return reply.code(400).send({ error: { code: 'VALIDATION_ERROR', message: 'A field contains an unsupported value' } })
@@ -91,7 +95,7 @@ export async function buildApp(): Promise<App> {
   await app.register(rateLimit, {
     max: config.RATE_LIMIT_PER_MIN,
     timeWindow: '1 minute',
-    redis,
+    redis: limiterRedis,
     nameSpace: 'rate:',
     skipOnError: true,
     // Per user when the token is valid, so users behind one IP do not share a limit.

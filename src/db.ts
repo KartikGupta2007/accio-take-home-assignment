@@ -6,21 +6,28 @@ import { config } from './config.ts'
 pg.types.setTypeParser(pg.types.builtins.NUMERIC, Number)
 pg.types.setTypeParser(pg.types.builtins.INT8, Number)
 
-export const pool = new pg.Pool({ connectionString: config.DATABASE_URL, max: 20, connectionTimeoutMillis: 5_000 })
+export const pool = new pg.Pool({
+  connectionString: config.DATABASE_URL,
+  max: 20,
+  connectionTimeoutMillis: 5_000,
+  query_timeout: 10_000, // a host that vanished never closes its connections
+})
 pool.on('error', (err) => console.error('idle postgres client failed', err.message))
 // The pool only watches idle clients. Without this, a connection lost inside a transaction ends the process.
 pool.on('connect', (client) => client.on('error', (err) => console.error('postgres client failed', err.message)))
 
-const OUTAGE_CODES = new Set(['57P01', '57P03', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'])
+const OUTAGE_CODES = new Set([
+  '57P01', '57P03', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
+])
 
 /** True when Postgres is away, for example while it restarts. False when it answered with an error. */
 const isOutage = (err: unknown) =>
   err instanceof Error &&
-  (OUTAGE_CODES.has((err as { code?: string }).code ?? '') || /^Connection terminated|not queryable/.test(err.message))
+  (OUTAGE_CODES.has((err as { code?: string }).code ?? '') || /^Connection terminated|not queryable|^Query read timeout/.test(err.message))
 
-/** Also true when every connection stayed busy. That is not retried, because more work would make it worse. */
+/** Also true when every connection stayed busy, which is not retried because more work would make it worse, and when Redis is away. */
 export const isUnavailable = (err: unknown) =>
-  isOutage(err) || (err instanceof Error && err.message.startsWith('timeout exceeded when trying to connect'))
+  isOutage(err) || (err instanceof Error && /^timeout exceeded when trying to connect|^Command timed out/.test(err.message))
 
 /** A restart takes a few seconds, so work waits for it instead of failing. */
 async function untilBack<T>(work: () => Promise<T>): Promise<T> {
@@ -54,7 +61,9 @@ export const tx = <T>(fn: (db: Db) => Promise<T>): Promise<T> =>
       await client.query('COMMIT')
       return result
     } catch (err) {
-      await client.query('ROLLBACK').catch((e: Error) => (broken = e))
+      // A dead connection cannot roll back. Postgres does it when the connection closes.
+      if (isOutage(err)) broken = err as Error
+      else await client.query('ROLLBACK').catch((e: Error) => (broken = e))
       // The commit may have worked, so this error must not lead to a second run.
       throw committing ? new Error('The outcome of the commit is unknown', { cause: err }) : err
     } finally {

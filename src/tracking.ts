@@ -1,3 +1,4 @@
+import type { ServerResponse } from 'node:http'
 import { z } from 'zod'
 import type { App } from './app.ts'
 import { anyRole } from './auth.ts'
@@ -10,6 +11,10 @@ export const TRACK_URL = '/api/orders/:id/track'
 const REFRESH_MS = 10_000
 
 export function trackingRoutes(app: App) {
+  // A stream has no end of its own, so a shutdown would wait for it. Clients connect again to the next instance.
+  const streams = new Set<ServerResponse>()
+  app.addHook('preClose', async () => streams.forEach((res) => res.end()))
+
   app.get(
     TRACK_URL,
     {
@@ -78,7 +83,10 @@ export function trackingRoutes(app: App) {
           position = null
           trackedRider = latest.rider_id
           if (trackedRider) {
-            stopRider = await subscribe(`rider:${trackedRider}`, onPing)
+            stopRider = await subscribe(`rider:${trackedRider}`, onPing).catch((err) => {
+              trackedRider = null // the next refresh tries again
+              throw err
+            })
             const last = await lastPosition(trackedRider)
             position ??= last // a ping that came in meanwhile is newer
           }
@@ -99,13 +107,15 @@ export function trackingRoutes(app: App) {
       const enqueue = (task: () => Promise<void>) => {
         work = work.then(task).catch((err) => {
           req.log.error(err, 'tracking failed')
-          res.end()
+          // An open stream stays open, because the next refresh can work again.
+          if (!started) res.end()
         })
       }
 
       // Subscribe before the snapshot is read, so no change can fall between them.
       const stopOrder = await subscribe(`order:${id}`, () => enqueue(refresh))
       reply.hijack()
+      streams.add(res)
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache, no-transform',
@@ -117,6 +127,7 @@ export function trackingRoutes(app: App) {
       const cleanUp = () => {
         if (closed) return
         closed = true
+        streams.delete(res)
         clearInterval(timer)
         enqueue(async () => {
           stopOrder()

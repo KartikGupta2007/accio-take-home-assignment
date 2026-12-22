@@ -47,7 +47,8 @@ async function acceptedOrder(at: { lat: number; lng: number }) {
   const { riders: [first, second], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 2, near: at })) as any
   await t.ping(first, at)
   const order = await t.readyOrder(customer, restaurant)
-  const offer = await until(async () => (await t.offersOf(first))[0])
+  // Pings go on until the offer is there, or a slow machine would lose the rider before that.
+  const offer = await until(async () => (await t.ping(first, at)) && (await t.offersOf(first))[0])
   assert.equal((await t.accept(first, offer.offer_id)).status, 200)
   const riderNow = async () => (await t.api('GET', `/api/orders/${order.id}`, customer.token)).body.rider_id
   return { first, second, customer, order, offer, riderNow }

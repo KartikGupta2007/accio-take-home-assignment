@@ -12,6 +12,7 @@ const stopDispatcher = await startDispatcher()
 await app.listen({ port: config.PORT, host: '0.0.0.0' })
 
 async function shutdown() {
+  setTimeout(() => process.exit(1), 10_000).unref() // for example when Redis is away and cannot say goodbye
   await app.close()
   await stopDispatcher()
   await closeQueues()

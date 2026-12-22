@@ -16,8 +16,9 @@ const BATCH_DROP_RADIUS_M = 1_500
 const SURGE_MIN_WAITING = 5
 const MAX_SURGE = 2
 
-const connection = { url: config.REDIS_URL, family: 0 }
-const dispatchQueue = new Queue('dispatch', { connection: { ...connection, maxRetriesPerRequest: 3 } })
+// A constant delay, because the default of BullMQ grows to 20 seconds.
+const connection = { url: config.REDIS_URL, family: 0, retryStrategy: () => 500, connectTimeout: 2_000 }
+const dispatchQueue = new Queue('dispatch', { connection: { ...connection, maxRetriesPerRequest: 3, socketTimeout: 5_000 } })
 dispatchQueue.on('error', (err) => console.error('queue:', err.message))
 
 // The job id is the order id, so an order is in the queue at most once.
@@ -173,8 +174,8 @@ export async function startDispatcher() {
     connection: { ...connection, maxRetriesPerRequest: null },
     concurrency: 10,
     // If a worker dies, its orders are picked up again after seconds, not after the default minute.
-    lockDuration: 5_000,
-    stalledInterval: 5_000,
+    lockDuration: 2_000,
+    stalledInterval: 2_000,
   })
   worker.on('failed', (job, err) => console.error('dispatch job failed', job?.id, err))
   worker.on('error', (err) => console.error('dispatch worker:', err.message))
