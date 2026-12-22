@@ -190,3 +190,22 @@ test('docs list every contract route', async () => {
   assert.deepEqual(Object.keys(paths['/api/orders/{id}/track'].get.responses['200'].content), ['text/event-stream'])
   assert.ok(paths['/api/payments/webhook'].post.parameters.some((p: any) => p.name === 'x-signature'))
 })
+
+test('the order list of a rider does not read the orders of everybody else', async () => {
+  const { riders: [rider, other] } = (await t.actors({ riders: 2 })) as any
+  await t.pool.query(
+    `INSERT INTO orders (customer_id, restaurant_id, rider_id, status, items, total, drop_lat, drop_lng, idempotency_key, request_hash, promised_at, placed_at, delivered_at)
+     SELECT $1, $2, $3, 'DELIVERED', '[]', 100, 1, 1, 'old-' || n, '', now(), now() - n * interval '1 minute', now() FROM generate_series(1, 20000) n`,
+    [customer.id, restaurant.id, other.id],
+  )
+  await t.pool.query('ANALYZE orders')
+  const { query } = t.pool
+  let sent: any[] = []
+  t.pool.query = ((...args: any[]) => (query as any)(...(sent = args))) as typeof query
+  assert.deepEqual((await t.api('GET', '/api/orders', rider.token)).body.orders, [])
+  t.pool.query = query
+  const { rows } = await t.pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sent[0]}`, sent[1])
+  const plan = rows[0]['QUERY PLAN'][0].Plan
+  const pages = plan['Shared Hit Blocks'] + plan['Shared Read Blocks']
+  assert.ok(pages < 50, `an empty answer read ${pages} pages`)
+})

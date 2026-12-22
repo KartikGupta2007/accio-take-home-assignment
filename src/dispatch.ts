@@ -7,7 +7,7 @@ import { config } from './config.ts'
 import { type Db, pool, tx } from './db.ts'
 import { AppError, errors, forbidden, notFound } from './errors.ts'
 import { distanceM, latLng } from './geo.ts'
-import { nearbyRiders, offlineRiders, removeSilentRiders } from './locations.ts'
+import { nearbyRiders, offlineRiders, positionIfKnown, removeSilentRiders } from './locations.ts'
 import { findOrder, type Order } from './orders.ts'
 import { announceOrder } from './redis.ts'
 
@@ -32,6 +32,28 @@ const toJob = (orderId: string) => ({
 export async function requestDispatch(orderId: string) {
   const { name, data, opts } = toJob(orderId)
   await dispatchQueue.add(name, data, opts).catch((err) => console.error('dispatch not queued', orderId, err))
+}
+
+/**
+ * A rider has room again. Orders that found no rider sleep for 2 seconds, so without this the slot would go to
+ * whichever order tries next, and new orders would overtake old ones. Several are queued, as this rider may not suit the first.
+ */
+export async function offerFreedSlot(riderId: string) {
+  try {
+    const at = await positionIfKnown(riderId)
+    if (!at) return
+    const { rows } = await pool.query(
+      `SELECT o.id FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+       WHERE o.status = 'READY' AND o.rider_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
+         AND ${sqlDistance2('r.lat', 'r.lng', '$1::float8', '$2::float8')} < $3
+       ORDER BY o.ready_at LIMIT 5`,
+      [at.lat, at.lng, (config.DISPATCH_RADIUS_M * MAX_SURGE) ** 2],
+    )
+    if (rows.length) await dispatchQueue.addBulk(rows.map((r) => toJob(r.id)))
+  } catch (err) {
+    console.error('freed slot not offered', riderId, err) // the sweep finds these orders too, only later
+  }
 }
 
 /** Locks the rider row, so all capacity decisions for one rider run one at a time. */
@@ -234,7 +256,7 @@ async function resolveOffer(riderId: string, offerId: string, answer: 'ACCEPTED'
     return id
   })
   if (answer === 'ACCEPTED') await announceOrder(orderId)
-  else await requestDispatch(orderId)
+  else await Promise.all([requestDispatch(orderId), offerFreedSlot(riderId)])
   return { offer_id: offerId, order_id: orderId, status: answer }
 }
 

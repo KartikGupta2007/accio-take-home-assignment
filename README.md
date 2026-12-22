@@ -85,6 +85,10 @@ The next step would be one GEO key per city, which spreads the load over a Redis
 
 Riders silent for 60 seconds are skipped by every nearest-rider query and removed by the sweep.
 
+### Which order goes first when riders are scarce?
+
+The one that waited longest. An order that finds no rider tries again every 2 seconds. When a rider delivers, declines or loses an order to a cancellation, the app queues the oldest waiting orders near that rider at once, so a newer order cannot take the slot first.
+
 ### What if a rider disappears after accepting?
 
 A rider who is offline (60 seconds without a ping) and stays offline for another 60 seconds loses every order they have not collected yet. The order goes back to the queue, the old offer becomes `ABANDONED`, and the customer's stream shows the change. The second minute keeps a short loss of signal from costing a rider the order. It is counted from when the app first saw the rider offline, so a Redis that lost all pings does not free every order at once.

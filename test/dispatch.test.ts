@@ -118,6 +118,36 @@ test('without a drop there is no shared route, so the nearest rider gets the off
   assert.deepEqual(offers[0], { rider_id: idle.id, batched: false })
 })
 
+for (const freedBy of ['a delivery', 'a cancellation', 'a decline'])
+  test(`a slot freed by ${freedBy} goes to the order that waited longest nearby, not to the newest`, async () => {
+    const near = newCity()
+    const { riders: [rider], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 1, near, rider_capacity: 1 })) as any
+    // Older orders that no rider can reach must not stand in the way.
+    const { restaurants: [remote] } = (await t.actors({ near: newCity() })) as any
+    const stuck = await Promise.all(Array.from({ length: 6 }, () => t.readyOrder(customer, remote)))
+    await t.ping(rider, near)
+    const busy = await t.readyOrder(customer, restaurant)
+    const offer = await firstOffer(rider, busy.id)
+    if (freedBy !== 'a decline') await t.accept(rider, offer.offer_id)
+    if (freedBy === 'a delivery') await t.setStatus(busy, rider, 'PICKED_UP')
+
+    const old = await t.readyOrder(customer, restaurant)
+    const fresh = await t.place(customer, restaurant)
+    await t.pay(fresh)
+    await t.setStatus(fresh, restaurant, 'ACCEPTED')
+    // Right after a failed try, the old order sleeps for 2 seconds. The slot becomes free in that time.
+    await until(async () => {
+      const { rows } = await t.pool.query(`SELECT 1 FROM orders WHERE id = $1 AND next_dispatch_at > now() + interval '1.5 seconds'`, [old.id])
+      return rows.length
+    })
+    if (freedBy === 'a delivery') await t.setStatus(busy, rider, 'DELIVERED')
+    if (freedBy === 'a cancellation') await t.setStatus(busy, restaurant, 'CANCELLED')
+    if (freedBy === 'a decline') await t.api('POST', `/api/riders/${rider.id}/offers/${offer.offer_id}/decline`, rider.token)
+    await t.setStatus(fresh, restaurant, 'READY')
+    const next = await until(async () => (await t.offersOf(rider)).find((o) => o.order_id !== busy.id))
+    assert.equal(next.order_id, old.id)
+  })
+
 test('surge widens the search when orders outnumber riders', async () => {
   const near = newCity()
   const { riders: [rider], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 1, near, rider_capacity: 5 })) as any

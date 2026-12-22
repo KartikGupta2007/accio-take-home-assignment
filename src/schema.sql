@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS orders (
   CHECK (status NOT IN ('PICKED_UP', 'DELIVERED') OR rider_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS orders_restaurant ON orders (restaurant_id, placed_at DESC);
+CREATE INDEX IF NOT EXISTS orders_rider ON orders (rider_id, placed_at DESC);
 CREATE INDEX IF NOT EXISTS orders_rider_active ON orders (rider_id) WHERE status IN ('READY', 'PICKED_UP');
 CREATE INDEX IF NOT EXISTS orders_waiting ON orders (next_dispatch_at) WHERE status = 'READY' AND rider_id IS NULL;
 CREATE INDEX IF NOT EXISTS orders_placed ON orders (placed_at);

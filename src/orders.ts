@@ -4,7 +4,7 @@ import { orderAliases } from './aliases.ts'
 import type { App } from './app.ts'
 import { anyRole, requireRole, type Role, type User } from './auth.ts'
 import { type Db, pool, tx } from './db.ts'
-import { requestDispatch } from './dispatch.ts'
+import { offerFreedSlot, requestDispatch } from './dispatch.ts'
 import { AppError, errors, forbidden, notFound } from './errors.ts'
 import { etaSeconds, latLng, type LatLng, type Trip } from './geo.ts'
 import { isOnline, positionIfKnown, type RiderPosition } from './locations.ts'
@@ -230,6 +230,7 @@ export async function changeStatus(user: User, id: string, to: Status): Promise<
 
   await announceOrder(id)
   if (to === 'READY') await requestDispatch(id)
+  if ((to === 'DELIVERED' || to === 'CANCELLED') && updated.rider_id) await offerFreedSlot(updated.rider_id)
   return updated
 }
 
