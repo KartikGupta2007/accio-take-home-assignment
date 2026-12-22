@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Queue, Worker } from 'bullmq'
 import { z } from 'zod'
 import type { App } from './app.ts'
@@ -17,8 +18,7 @@ const MAX_SURGE = 2
 
 const connection = { url: config.REDIS_URL, family: 0 }
 const dispatchQueue = new Queue('dispatch', { connection: { ...connection, maxRetriesPerRequest: 3 } })
-const sweepQueue = new Queue('sweep', { connection })
-for (const queue of [dispatchQueue, sweepQueue]) queue.on('error', (err) => console.error('queue:', err.message))
+dispatchQueue.on('error', (err) => console.error('queue:', err.message))
 
 // The job id is the order id, so an order is in the queue at most once.
 const toJob = (orderId: string) => ({
@@ -135,24 +135,32 @@ export async function sweep() {
 }
 
 export async function startDispatcher() {
-  const options = { connection: { ...connection, maxRetriesPerRequest: null } }
-  const workers = [
-    new Worker('dispatch', (job) => dispatch(job.data.orderId), { ...options, concurrency: 10 }),
-    new Worker('sweep', sweep, options),
-  ]
-  for (const worker of workers) {
-    worker.on('failed', (job, err) => console.error(`${worker.name} job failed`, job?.id, err))
-    worker.on('error', (err) => console.error(`${worker.name} worker:`, err.message))
+  const worker = new Worker('dispatch', (job) => dispatch(job.data.orderId), {
+    connection: { ...connection, maxRetriesPerRequest: null },
+    concurrency: 10,
+    // If a worker dies, its orders are picked up again after seconds, not after the default minute.
+    lockDuration: 5_000,
+    stalledInterval: 5_000,
+  })
+  worker.on('failed', (job, err) => console.error('dispatch job failed', job?.id, err))
+  worker.on('error', (err) => console.error('dispatch worker:', err.message))
+
+  // A plain loop, not a scheduled job: a schedule kept in Redis would be gone after a Redis restart.
+  // Every instance runs it, which is safe because a sweep only expires and queues what is due.
+  let stopped = false
+  const sweeping = (async () => {
+    while (!stopped) {
+      await sweep().catch((err) => console.error('sweep failed', err))
+      await sleep(1_000)
+    }
+  })()
+  return async () => {
+    stopped = true
+    await Promise.all([worker.close(), sweeping])
   }
-  await sweepQueue.upsertJobScheduler(
-    'every-second',
-    { every: 1_000 },
-    { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: true } },
-  )
-  return () => Promise.all(workers.map((w) => w.close()))
 }
 
-export const closeQueues = () => Promise.all([dispatchQueue.close(), sweepQueue.close()])
+export const closeQueues = () => dispatchQueue.close()
 
 /** Lock order is always order, offer, rider. Every caller follows it, so they cannot deadlock. */
 async function resolveOffer(riderId: string, offerId: string, answer: 'ACCEPTED' | 'DECLINED') {
@@ -168,10 +176,10 @@ async function resolveOffer(riderId: string, offerId: string, answer: 'ACCEPTED'
     )
     const [order, offer] = [orders[0], offers[0]]
 
-    if (offer.status === answer) return id // a retry of an answer that already succeeded
     if (offer.status === 'EXPIRED' || (offer.status === 'PENDING' && offer.late))
       throw new AppError(409, 'OFFER_EXPIRED', 'This offer expired and moved to the next rider')
-    if (offer.status !== 'PENDING') throw new AppError(409, 'OFFER_CLOSED', `This offer is already ${offer.status}`)
+    if (offer.status !== 'PENDING')
+      throw new AppError(409, 'OFFER_CLOSED', `This offer is already ${offer.status}`, { status: offer.status })
 
     if (answer === 'ACCEPTED') {
       if (order.status !== 'READY' || order.rider_id)
@@ -208,7 +216,7 @@ export function dispatchRoutes(app: App) {
                 order_id: z.string(),
                 expires_at: z.string(),
                 distance_m: z.number(),
-                surge: z.number().describe('Above 1 when orders outnumber free riders nearby'),
+                surge: z.number().describe('Above 1 when 5 or more orders wait nearby and outnumber the free riders'),
                 batched: z.boolean().describe('True when it shares a route with an order you already have'),
                 pickup: latLng,
                 drop: latLng,
@@ -241,7 +249,9 @@ export function dispatchRoutes(app: App) {
         schema: {
           tags,
           summary: action === 'accept' ? 'Accept an offer within 30 seconds' : 'Decline an offer; it moves on at once',
-          description: 'Returns 409 OFFER_EXPIRED after the timeout. Repeating a successful call is safe.',
+          description:
+            'Returns 409 OFFER_EXPIRED after the timeout. An offer can be answered once: a repeat gets 409 OFFER_CLOSED, and ' +
+            '`details.status` tells a client that lost the first response what its answer was.',
           params: offerParams,
           response: {
             200: z.object({ offer_id: z.string(), order_id: z.string(), status: z.enum(['ACCEPTED', 'DECLINED']) }),

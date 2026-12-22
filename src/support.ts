@@ -6,7 +6,7 @@ import { config } from './config.ts'
 import { delayOf } from './delays.ts'
 import { AppError, errors } from './errors.ts'
 import { lastPosition } from './locations.ts'
-import { orderFor, ordersOf, presentOrder, type Order, type Status, STATUSES } from './orders.ts'
+import { findOrder, orderFor, ordersOf, presentOrder, type Order, type Status, STATUSES } from './orders.ts'
 
 function describe(o: Order) {
   switch (o.status) {
@@ -68,16 +68,17 @@ export function ruleAnswer(f: Facts, d: Delay) {
  * a wrongly rejected answer costs nothing, because the rule-based answer replaces it.
  */
 const CLAIMS: [RegExp, Status[]][] = [
-  [/\b(delivered|arrived|reached you)\b/i, ['DELIVERED']],
+  [/\b(delivered|arrived|reached you|dropped off)\b/i, ['DELIVERED']],
   [/\b(cancell?ed|refunded)\b/i, ['CANCELLED']],
-  [/\b(picked|collected)\b|\bout for delivery\b|\bhas your (order|food)\b/i, ['PICKED_UP', 'DELIVERED']],
+  [/\b(picked|collected)\b|\bout for delivery\b|\bin transit\b|\bhas your (order|food)\b/i, ['PICKED_UP', 'DELIVERED']],
   [/\b(on (its|the|their|his|her) way|en route|heading)\b(?!.*\brestaurant\b)/i, ['PICKED_UP']],
   [/\bready\b/i, ['READY', 'PICKED_UP', 'DELIVERED']],
   [/\b(prepar(ed|ing)|cook(ed|ing))\b/i, ['ACCEPTED']],
   [/\baccepted\b/i, ['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED']],
   [/\bwaiting for (the )?(restaurant|payment)\b/i, ['PLACED']],
 ]
-const NOT_A_CLAIM = /\b(not|once|when|until|after|before|if|will|should|to)\b|n['’]t\b/i
+const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi
+const NOT_A_CLAIM = /\b(not|once|when|until|after|before|if|will|should|to be)\b|n['’]t\b/i
 
 export function isGrounded(answer: string, toolResults: string[]) {
   const facts = toolResults.join('\n')
@@ -87,13 +88,14 @@ export function isGrounded(answer: string, toolResults: string[]) {
   const inventsStatus = clauses.some((clause) =>
     CLAIMS.some(([words, statuses]) => {
       const claim = words.exec(clause)
-      return claim && !NOT_A_CLAIM.test(clause.slice(0, claim.index)) && !statuses.some((s) => known.includes(s))
+      if (!claim || statuses.some((s) => known.includes(s))) return false
+      const wordsBefore = clause.slice(0, claim.index).trim().split(/\s+/).slice(-4).join(' ')
+      return !NOT_A_CLAIM.test(wordsBefore)
     }),
   )
   // Every number must come from a tool, which stops invented ETAs. Order ids are removed first.
-  const uuid = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi
-  const numbers = new Set(facts.replace(uuid, '').match(/\d+/g))
-  const inventsNumber = (answer.replace(uuid, '').match(/\d+/g) ?? []).some((n) => !numbers.has(n))
+  const numbers = new Set(facts.replace(UUID, '').match(/\d+/g))
+  const inventsNumber = (answer.replace(UUID, '').match(/\d+/g) ?? []).some((n) => !numbers.has(n))
   return !inventsStatus && !inventsNumber
 }
 
@@ -110,6 +112,7 @@ const TOOLS = [
 
 const SYSTEM = `You are the support assistant of Tomato, a food delivery service. You answer questions about orders.
 Call a tool before you answer. State only what the tool results say: never guess a status, a time or a reason.
+eta_minutes is the time until the food reaches the customer, not until it is ready.
 For "where is my order" use get_order_status. For "why is it late" use get_delay_reasons and get_order_status.
 If the order is not late, say so. If the question is not about an order, say you can only help with orders.
 Answer in English, in at most three short, friendly sentences. Write numbers as digits. Do not show ids or status codes.
@@ -170,7 +173,7 @@ async function askModel(provider: Provider, user: User, order: Order, question: 
       method: 'POST',
       headers: { authorization: `Bearer ${provider.key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ model: provider.model, messages, tools: TOOLS, reasoning_effort: 'low' }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+      signal,
     })
     if (!res.ok) throw new Error(`${provider.name} returned ${res.status}`)
     const { content, tool_calls: calls } = completion.parse(await res.json()).choices[0]!.message
@@ -187,7 +190,8 @@ async function askModel(provider: Provider, user: User, order: Order, question: 
 }
 
 async function answer(user: User, order: Order, question: string) {
-  const signal = AbortSignal.timeout(20_000)
+  // Many HTTP clients give up after 5 seconds, so the rules take over before that.
+  const signal = AbortSignal.timeout(4_000)
   for (const provider of providers()) {
     if (signal.aborted) break
     try {
@@ -217,7 +221,9 @@ export function supportRoutes(app: App) {
       schema: {
         tags: ['support'],
         summary: 'Ask about an order',
-        description: 'Without order_id, the latest order of the caller is used. status and eta_minutes always come from the database.',
+        description:
+          'Without order_id, the order named in the question is used, or else the latest order of the caller. ' +
+          'status and eta_minutes always come from the database.',
         body: z.object({ question: z.string().trim().min(1).max(1_000), order_id: z.uuid().optional() }),
         response: {
           200: z.object({
@@ -235,15 +241,19 @@ export function supportRoutes(app: App) {
       },
     },
     async (req) => {
-      const { question, order_id } = req.body
-      const order = order_id ? await orderFor(req.user, order_id) : (await ordersOf(req.user, 1))[0]
-      if (!order)
+      const { question } = req.body
+      const orderId = req.body.order_id ?? question.match(UUID)?.[0]
+      const asked = orderId ? await orderFor(req.user, orderId) : (await ordersOf(req.user, 1))[0]
+      if (!asked)
         return {
           answer: 'I could not find any orders on your account.',
           order_id: null, status: null, eta_minutes: null, is_late: false, delay_reasons: [], tools_used: ['list_orders'], source: 'rules',
         }
-      const reply = await answer(req.user, order, question)
+      const reply = await answer(req.user, asked, question)
+      // The model takes a moment. If the order moved on meanwhile, its answer describes the past.
+      const order = (await findOrder(asked.id)) ?? asked
       const [facts, delay] = await Promise.all([statusFacts(order), delayFacts(order)])
+      if (order.status !== asked.status) Object.assign(reply, { answer: ruleAnswer(facts, delay), source: 'rules' })
       return {
         ...reply,
         order_id: order.id,

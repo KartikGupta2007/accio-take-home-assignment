@@ -11,7 +11,7 @@
     "start": "node src/server.ts",
     "dev": "node --env-file-if-exists=.env --watch src/server.ts",
     "typecheck": "tsc",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test --test-concurrency=4 test/*.test.ts",
     "simulate": "node --env-file-if-exists=.env scripts/simulate.ts"
   },
   "dependencies": {

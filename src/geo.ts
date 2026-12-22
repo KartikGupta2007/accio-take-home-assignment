@@ -17,7 +17,7 @@ export function offset(from: LatLng, meters: number, bearing: number): LatLng {
   const degrees = meters / 111_320
   return {
     lat: from.lat + degrees * Math.cos(bearing),
-    lng: from.lng + (degrees * Math.sin(bearing)) / Math.cos(from.lat * rad),
+    lng: ((from.lng + (degrees * Math.sin(bearing)) / Math.cos(from.lat * rad) + 540) % 360) - 180,
   }
 }
 
@@ -25,6 +25,8 @@ const ROAD_FACTOR = 1.3
 const SPEED_MPS = 25 / 3.6
 const HANDOVER_S = 120
 const FIND_RIDER_S = 300
+// 0 means delivered, so a rider at the door still shows a minute.
+const AT_THE_DOOR_S = 60
 
 const travelS = (a: LatLng, b: LatLng) => (distanceM(a, b) * ROAD_FACTOR) / SPEED_MPS
 
@@ -44,7 +46,7 @@ export type EtaInput = {
 export function etaSeconds(o: EtaInput, now = Date.now()): number | null {
   if (o.status === 'CANCELLED') return null
   if (o.status === 'DELIVERED') return 0
-  if (o.status === 'PICKED_UP') return Math.round(travelS(o.rider ?? o.pickup, o.drop))
+  if (o.status === 'PICKED_UP') return Math.max(AT_THE_DOOR_S, Math.round(travelS(o.rider ?? o.pickup, o.drop)))
 
   const reachRestaurant = o.rider ? travelS(o.rider, o.pickup) : FIND_RIDER_S
   let prep = 0

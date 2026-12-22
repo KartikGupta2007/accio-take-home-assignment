@@ -45,14 +45,17 @@ const applyPayment = (e: z.infer<typeof event>) =>
         e.data.order_id,
         order.status === 'CANCELLED' ? 'REFUND_DUE' : 'PAID',
       ])
+    else console.warn(`payment event ${e.id} is a second payment for order ${e.data.order_id}`)
     return true
   })
 
 export function paymentRoutes(app: App) {
   app.register(async (scope: App) => {
-    // The signature covers the exact bytes, so they are kept next to the parsed body.
+    // The signature covers the exact bytes, so they are kept next to the parsed body. The signature is what
+    // proves a sender, so any content type is read as JSON.
     const parseJson = scope.getDefaultJsonParser('error', 'error')
-    scope.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body, done) => {
+    scope.removeAllContentTypeParsers()
+    scope.addContentTypeParser('*', { parseAs: 'buffer' }, (req, body, done) => {
       req.rawBody = body as Buffer
       parseJson(req, body.toString(), done)
     })

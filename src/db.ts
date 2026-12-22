@@ -6,7 +6,9 @@ pg.types.setTypeParser(pg.types.builtins.NUMERIC, Number)
 pg.types.setTypeParser(pg.types.builtins.INT8, Number)
 
 export const pool = new pg.Pool({ connectionString: config.DATABASE_URL, max: 20, connectionTimeoutMillis: 5_000 })
-pool.on('error', (err) => console.error('idle postgres client failed', err))
+pool.on('error', (err) => console.error('idle postgres client failed', err.message))
+// The pool only watches idle clients. Without this, a connection lost inside a transaction ends the process.
+pool.on('connect', (client) => client.on('error', (err) => console.error('postgres client failed', err.message)))
 
 export type Db = Pick<pg.PoolClient, 'query'>
 

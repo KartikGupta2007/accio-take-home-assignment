@@ -33,6 +33,12 @@ const createServer = () =>
     trustProxy: (_address: string, hop: number) => hop === 0,
     bodyLimit: 64 * 1024,
     forceCloseConnections: true,
+    // Broken URLs fail before routing, so the normal error handler never sees them.
+    frameworkErrors: (err, _req, reply) => {
+      reply.raw
+        .writeHead(err.statusCode ?? 400, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: { code: 'BAD_REQUEST', message: err.message } }))
+    },
   }).withTypeProvider<ZodTypeProvider>()
 
 function bearer(req: FastifyRequest) {
@@ -43,6 +49,10 @@ function bearer(req: FastifyRequest) {
 
 export async function buildApp(): Promise<App> {
   const app = createServer()
+  // Axios and others announce a content type on POST even without a body, which the parser would reject.
+  app.addHook('onRequest', async (req) => {
+    if (!Number(req.headers['content-length']) && !req.headers['transfer-encoding']) delete req.headers['content-type']
+  })
   app.setValidatorCompiler(validatorCompiler)
   app.setSerializerCompiler(serializerCompiler)
 
@@ -85,7 +95,13 @@ export async function buildApp(): Promise<App> {
   })
   await app.register(swagger, {
     openapi: {
-      info: { title: 'Tomato Dispatch API', version: '1.0.0', description: 'Real-time food delivery dispatch.' },
+      info: {
+        title: 'Tomato Dispatch API',
+        version: '1.0.0',
+        description:
+          'Real-time food delivery dispatch. Every error has the shape `{error: {code, message, details?}}`. ' +
+          `Rate limits per user and minute: ${config.RATE_LIMIT_PER_MIN} requests, 600 new orders and 30 support questions, then 429.`,
+      },
       components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } } },
       security: [{ bearer: [] }],
     },

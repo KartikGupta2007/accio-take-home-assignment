@@ -17,7 +17,10 @@ function openStream(path: string, headers: Record<string, string> = {}) {
     for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
       const parts = (buffer + chunk).split('\n\n')
       buffer = parts.pop()!
-      for (const part of parts) events.push(JSON.parse(part.split('data: ')[1]!))
+      for (const part of parts) {
+        assert.doesNotMatch(part, /^event:/m) // EventSource.onmessage ignores named events
+        events.push(JSON.parse(part.split('data: ')[1]!))
+      }
     }
     state.ended = true
   })()
@@ -52,13 +55,20 @@ test('the customer sees status, rider movement and a shrinking ETA', async () =>
   }
   const etas = byHeader.events.filter((e) => e.type === 'location').map((e) => e.eta_seconds)
   assert.deepEqual(etas, etas.toSorted((a, b) => b - a))
-  assert.ok(etas.at(-1) < 60 && etas[0] > 300, `ETAs were ${etas}`)
+  assert.ok(etas.at(-1) === 60 && etas[0] > 300, `ETAs were ${etas}`)
 
   await t.setStatus(order, rider, 'DELIVERED')
   await Promise.all([byHeader.finished, byQuery.finished])
   assert.equal(byHeader.events.at(-1).status, 'DELIVERED')
   assert.equal(byHeader.events.at(-1).eta_seconds, 0)
   assert.equal(byHeader.events.at(-1).rider.location, null)
+  // A new viewer still gets the final state. A reconnect that has seen it is told to stop.
+  const late = openStream(`/api/orders/${order.id}/track?token=${customer.token}`)
+  await late.finished
+  assert.deepEqual(late.events.map((e) => e.status), ['DELIVERED'])
+  const again = await fetch(`${t.url}/api/orders/${order.id}/track?token=${customer.token}`, { headers: { 'last-event-id': 'DELIVERED' } })
+  assert.equal(again.status, 204)
+
   const statuses = byQuery.events.map((e) => e.status).filter((s, i, all) => s !== all[i - 1])
   assert.deepEqual(statuses, ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED'])
 })

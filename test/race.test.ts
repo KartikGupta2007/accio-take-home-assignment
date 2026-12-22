@@ -15,7 +15,7 @@ test('race: 40 orders, 10 riders, parallel dispatch and accepts', async () => {
   // Several workers handle the same orders at the same moment.
   await Promise.all([...orders, ...orders, ...orders].map((o) => dispatch(o.id)))
 
-  const wins = new Map<string, Set<string>>()
+  const wins: string[] = []
   const finished = new Set<string>()
   let stop = false
   let worstLoad = 0
@@ -27,7 +27,7 @@ test('race: 40 orders, 10 riders, parallel dispatch and accepts', async () => {
       const results = await Promise.all(
         offers.flatMap((o) => [t.accept(rider, o.offer_id), t.accept(rider, o.offer_id), t.accept(thief, o.offer_id)]),
       )
-      results.forEach((r) => r.status === 200 && wins.set(r.body.order_id, (wins.get(r.body.order_id) ?? new Set()).add(rider.id)))
+      for (const r of results) if (r.status === 200) wins.push(r.body.order_id)
       const mine = (await t.pool.query(`SELECT id FROM orders WHERE rider_id = $1 AND status = 'READY'`, [rider.id])).rows
       worstLoad = Math.max(worstLoad, mine.length)
       for (const order of mine) {
@@ -41,7 +41,8 @@ test('race: 40 orders, 10 riders, parallel dispatch and accepts', async () => {
   const allDone = until(async () => finished.size === orders.length, 30_000).finally(() => (stop = true))
   await Promise.all([allDone, ...work])
 
-  assert.ok([...wins.values()].every((w) => w.size === 1))
+  // Every offer was accepted twice by its rider and once by a thief, yet each order was won exactly once.
+  assert.deepEqual(wins.sort(), orders.map((o) => o.id).sort())
   assert.ok(worstLoad <= capacity, `a rider held ${worstLoad}`)
   const { rows } = await t.pool.query(
     `SELECT order_id FROM offers WHERE status = 'ACCEPTED' AND order_id = ANY($1) GROUP BY order_id`, [orders.map((o) => o.id)],

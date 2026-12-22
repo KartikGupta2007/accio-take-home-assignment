@@ -25,9 +25,12 @@ test('the nearest rider gets the offer, delivers, and frees the slot', async () 
   assert.equal((await t.offersOf(far)).length, 0)
 
   assert.equal((await t.setStatus(order, close, 'PICKED_UP')).status, 403)
+  // Axios sends a content type with an empty body.
+  const like = { method: 'POST', headers: { authorization: `Bearer ${far.token}`, 'content-type': 'application/x-www-form-urlencoded' } }
+  assert.equal((await fetch(`${t.url}/api/riders/${far.id}/offers/${offer.offer_id}/accept`, like)).status, 404)
   assert.equal((await t.accept(far, offer.offer_id)).status, 404)
   assert.equal((await t.accept(close, offer.offer_id)).status, 200)
-  assert.equal((await t.accept(close, offer.offer_id)).status, 200) // a retry is safe
+  assert.deepEqual((await t.accept(close, offer.offer_id)).body.error.details, { status: 'ACCEPTED' }) // only one accept ever succeeds
   assert.equal((await orderOf(order.id)).rider_id, close.id)
   assert.equal((await t.setStatus(order, close, 'PICKED_UP')).status, 200)
   assert.equal((await t.setStatus(order, close, 'DELIVERED')).status, 200)

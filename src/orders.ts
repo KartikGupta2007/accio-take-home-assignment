@@ -152,7 +152,7 @@ const newOrder = z.object({
       z.object({
         name: z.string().trim().min(1).max(200).default('Item'),
         qty: z.number().int().min(1).max(100).default(1),
-        price: z.number().min(0.01).max(100_000).multipleOf(0.01).default(100).describe('Price of one unit'),
+        price: z.number().min(0.01).max(100_000).default(100).describe('Price of one unit'),
       }),
     )
     .min(1)
@@ -189,12 +189,12 @@ async function createOrder(customerId: string, key: string, body: z.infer<typeof
 }
 
 export async function changeStatus(user: User, id: string, to: Status): Promise<Order> {
-  const mayEver = Object.values(TRANSITIONS).flatMap((moves) => moves[to] ?? [])
-  if (user.role !== 'admin' && !mayEver.includes(user.role)) throw forbidden(`A ${user.role} cannot set ${to}`)
-
   const updated = await tx(async (db) => {
     const order = await orderFor(user, id, db, 'FOR UPDATE OF o')
     const allowed = TRANSITIONS[order.status][to]
+    // A legal move by a role that may never make it is 403. An illegal move, or one that comes too late, is 409.
+    const mayEver = Object.values(TRANSITIONS).some((moves) => moves[to]?.includes(user.role))
+    if (allowed && !mayEver && user.role !== 'admin') throw forbidden(`A ${user.role} cannot set ${to}`)
     if (!allowed || (user.role !== 'admin' && !allowed.includes(user.role)))
       throw new AppError(409, 'ILLEGAL_TRANSITION', `A ${user.role} cannot move an order from ${order.status} to ${to}`, {
         from: order.status,

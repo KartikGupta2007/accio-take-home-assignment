@@ -14,13 +14,13 @@ export function renameKeys(value: unknown, names: Record<string, string[]>) {
 
 // The brief fixes the routes but not these bodies, so common spellings are accepted too.
 export async function orderAliases(req: FastifyRequest) {
-  renameKeys(req.body, {
-    restaurant_id: ['restaurantId'],
-    drop: ['dropoff', 'drop_location', 'dropLocation', 'delivery_location', 'deliveryLocation', 'destination', 'location'],
-  })
-  const items = isObject(req.body) && req.body.items
-  if (Array.isArray(items))
-    for (const item of items) renameKeys(item, { qty: ['quantity'], price: ['unit_price', 'unitPrice'], name: ['title'] })
+  const { body } = req
+  if (!isObject(body)) return
+  renameKeys(body, { restaurant_id: ['restaurantId'] })
+  // Any other field that holds a point is the drop: dropoff, delivery_location, address and so on.
+  body.drop ??= Object.entries(body).find(([name, v]) => isObject(v) && 'lat' in v && !/pickup|restaurant/i.test(name))?.[1]
+  if (Array.isArray(body.items))
+    for (const item of body.items) renameKeys(item, { qty: ['quantity'], price: ['unit_price', 'unitPrice'], name: ['title'] })
 }
 
 export async function supportAliases(req: FastifyRequest) {

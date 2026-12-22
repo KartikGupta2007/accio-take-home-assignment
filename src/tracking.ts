@@ -18,12 +18,13 @@ export function trackingRoutes(app: App) {
         tags: ['orders'],
         summary: 'Live tracking (Server-Sent Events)',
         description:
-          'Events: `snapshot` on connect, `status` when the status or rider changes, `location` on each rider ping, and `eta` every 10 seconds. ' +
-          'Every event carries status, rider and eta_seconds. The stream ends after DELIVERED or CANCELLED. ' +
+          'Every event is a JSON `data:` line with type, order_id, status, rider, eta_seconds and eta_at. The type is `snapshot` on connect, ' +
+          '`status` when the status or rider changes, `location` on each rider ping, and `eta` every 10 seconds. ' +
+          'The stream ends after DELIVERED or CANCELLED. ' +
           'Browsers cannot set headers on EventSource, so `?token=` is accepted here.',
         params: z.object({ id: z.uuid() }),
         querystring: z.object({ token: z.string().optional() }),
-        response: { 200: z.string().describe('text/event-stream'), ...errors },
+        response: { 200: z.string().describe('text/event-stream'), 204: z.null().describe('Already finished'), ...errors },
       },
     },
     async (req, reply) => {
@@ -35,13 +36,17 @@ export function trackingRoutes(app: App) {
       let started = false
       let closed = false
 
+      // EventSource reconnects by itself after the end of a stream. 204 is how the standard says stop.
+      const finished = order.status === 'DELIVERED' || order.status === 'CANCELLED'
+      if (finished && req.headers['last-event-id'] === order.status) return reply.code(204).send(null)
       const res = reply.raw
 
       const send = (type: string) => {
         if (closed) return
         started = true
         const { id: order_id, status, rider, eta_seconds, eta_at } = presentOrder(order, position)
-        res.write(`event: ${type}\ndata: ${JSON.stringify({ type, order_id, status, rider, eta_seconds, eta_at })}\n\n`)
+        // No `event:` line: EventSource.onmessage only receives unnamed events. The id tells a reconnect what was seen.
+        res.write(`id: ${status}\ndata: ${JSON.stringify({ type, order_id, status, rider, eta_seconds, eta_at })}\n\n`)
         if (status === 'DELIVERED' || status === 'CANCELLED') res.end()
       }
 
@@ -52,7 +57,8 @@ export function trackingRoutes(app: App) {
       }
 
       const refresh = async (event?: string) => {
-        if (closed) return
+        // Nothing may be written before the headers. The snapshot reads the latest state anyway.
+        if (closed || (!started && event !== 'snapshot')) return
         const before = order
         const latest = (await findOrder(id)) ?? order
         if (latest.rider_id && latest.rider_id !== trackedRider) {

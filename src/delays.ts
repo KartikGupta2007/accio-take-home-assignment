@@ -73,7 +73,9 @@ export function delayRoutes(app: App) {
       schema: {
         tags: ['ops'],
         summary: 'Late orders with classified reasons',
-        description: 'Covers the 1000 newest orders of the last 24 hours, delivered and active. Cancelled orders are left out.',
+        description:
+          'Covers orders of the last 24 hours that are active or were delivered late, up to the 1000 newest. ' +
+          'An active order counts as late as soon as its ETA passes the promised time.',
         response: {
           200: z.object({
             checked: z.number(),
@@ -96,7 +98,8 @@ export function delayRoutes(app: App) {
     async () => {
       const { rows } = await pool.query<Order & { missed: number }>(
         `${SELECT_ORDER.replace('SELECT o.*', `SELECT o.*, ${MISSED_OFFERS} AS missed`)}
-         WHERE o.placed_at > now() - interval '24 hours' AND o.status <> 'CANCELLED' ORDER BY o.placed_at DESC LIMIT 1000`,
+         WHERE o.placed_at > now() - interval '24 hours' AND o.status <> 'CANCELLED'
+           AND (o.delivered_at IS NULL OR o.delivered_at > o.promised_at) ORDER BY o.placed_at DESC LIMIT 1000`,
       )
       const positions = await lastPositions([...new Set(rows.flatMap((o) => o.rider_id ?? []))])
       const orders = rows

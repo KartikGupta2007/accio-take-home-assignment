@@ -14,11 +14,11 @@ createdb tomato
 cp .env.example .env        # set JWT_SECRET, for example with: openssl rand -hex 32
 npm install
 npm run dev                 # creates the tables, then listens on :3000
-npm test                    # creates its own databases; uses Redis databases 1 to 6
+npm test                    # creates its own databases; uses Redis databases 1 to 7
 npm run simulate -- --riders 100 --orders 300 --seconds 60
 ```
 
-`npm test` empties Redis databases 1 to 6 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
+`npm test` empties Redis databases 1 to 7 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
 
 ## How it works
 
@@ -56,7 +56,7 @@ npm run simulate -- --riders 100 --orders 300 --seconds 60
 | PLACED, ACCEPTED | CANCELLED | customer or restaurant |
 | READY | CANCELLED | restaurant |
 
-Everything else returns `409 ILLEGAL_TRANSITION`. Admins may make any legal move. Cancelling a paid order sets `payment_status` to `REFUND_DUE`.
+Everything else returns `409 ILLEGAL_TRANSITION`. A legal move by a role that can never make it, such as a customer who sets ACCEPTED, returns 403. Admins may make any legal move. Cancelling a paid order sets `payment_status` to `REFUND_DUE`.
 
 ## Design questions
 
@@ -74,7 +74,7 @@ Postgres decides. Redis and the queue only suggest, so a duplicate job or a stal
 
 They get `409 OFFER_EXPIRED` and nothing changes. The check uses `clock_timestamp()` after the locks are held, so it does not depend on the sweep having run, and time spent waiting for a lock counts too. A sweep runs every second, marks the offer `EXPIRED` and queues the order again. Riders who already missed this order go to the back of the line.
 
-Repeating a **successful** accept returns 200 again, so a rider app can safely retry after a lost response.
+An offer can be answered only once, so exactly one accept per order ever returns 200. A rider app that lost the response and retries gets `409 OFFER_CLOSED` with `details.status: "ACCEPTED"`, which tells it that the first call worked.
 
 ### How do location writes scale?
 
@@ -86,7 +86,7 @@ Riders silent for 60 seconds are skipped by every nearest-rider query and remove
 
 ### What if something crashes?
 
-An order that is READY without a rider is visible in Postgres. The sweep queues it again, so a lost job, a Redis restart or a killed worker only delays dispatch.
+An order that is READY without a rider is visible in Postgres. The sweep queues it again, so a lost job, a killed worker or a Redis that lost all its data only delays dispatch. The sweep is a loop inside the app, because a schedule stored in Redis would be lost with it. Riders reappear with their next ping. `test/resilience.test.ts` wipes Redis during a dispatch and cuts a Postgres connection inside a transaction.
 
 ## Live tracking
 
@@ -96,20 +96,20 @@ An order that is READY without a rider is visible in Postgres. The sweep queues 
 curl -N -H "Authorization: Bearer $TOKEN" $URL/api/orders/$ORDER/track
 ```
 
-| Event | When |
+| `type` | When |
 |---|---|
 | `snapshot` | On connect |
 | `status` | The status or the rider changed |
 | `location` | The rider sent a ping |
 | `eta` | Every 10 seconds |
 
-Every event has the same data: `{type, order_id, status, rider: {id, location, online, last_seen_at}, eta_seconds, eta_at}`. The stream ends after DELIVERED or CANCELLED.
+Every event has the same data: `{type, order_id, status, rider: {id, location, online, last_seen_at}, eta_seconds, eta_at}`. Events have no `event:` name, so `EventSource.onmessage` receives all of them. The stream ends after DELIVERED or CANCELLED. An `EventSource` then reconnects by itself and gets 204, which stops it.
 
-The ETA adds the remaining preparation time, the rider's trip to the restaurant, 2 minutes of handover and the trip to the customer. It assumes 25 km/h and roads 1.3 times longer than a straight line.
+The ETA adds the remaining preparation time, the rider's trip to the restaurant, 2 minutes of handover and the trip to the customer. It assumes 25 km/h and roads 1.3 times longer than a straight line. A rider at the door still shows 60 seconds, because 0 means delivered.
 
 ## Payments
 
-- The signature covers the raw bytes and is compared in constant time. Forged, changed or missing signatures get 401.
+- The signature covers the raw bytes and is compared in constant time. The body is read as JSON whatever its content type says. Forged, changed or missing signatures get 401.
 - Signatures more than 5 minutes old get 401.
 - A repeated event id gets 200 with `duplicate: true` and changes nothing. The event row and the payment commit together.
 - An amount that differs from the order total gets 422.
@@ -118,7 +118,7 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 ## AI support
 
-`POST /api/support/ask` with `{question, order_id?}`. The model can only call three tools that read the caller's own orders. Its answer is then checked in code: a claimed status must match a tool result, and every number must appear in one. If the check fails, or no model is reachable, a rule-based answer built from the same data is sent. `status` and `eta_minutes` in the response always come from the database.
+`POST /api/support/ask` with `{question, order_id?}`. Without `order_id`, it uses the order id written in the question, or else the caller's latest order. The model can only call three tools that read the caller's own orders. Its answer is then checked in code: a claimed status must match a tool result, and every number must appear in one. If the check fails, or no model is reachable, a rule-based answer built from the same data is sent. The same happens when the model takes longer than 4 seconds or the order changes status while it writes. `status` and `eta_minutes` in the response always come from the database.
 
 Models are tried in this order: Groq, Gemini, rules. The check understands English, so answers are in English.
 
@@ -138,11 +138,11 @@ Models are tried in this order: Groq, Gemini, rules. The check understands Engli
 
 - Payment marks the order as paid. The restaurant still accepts it, because a kitchen can be full.
 - The brief has no menu, so prices come with the order (default 100). A real system must read them from a menu.
-- `drop` is optional and defaults to the restaurant's location. Common spellings such as `quantity` and `restaurantId` are accepted.
+- `drop` is optional and defaults to the restaurant's location. Common spellings such as `quantity`, `restaurantId` and `delivery_location` are accepted.
 
 ## Not built
 
 - An accepted order is not taken back if the rider then disappears. Ops sees it as `RIDER_OFFLINE`.
 - `REFUND_DUE` is only a marker. No refund is sent.
 - Tokens last one day and cannot be revoked.
-- Trips use straight-line distance, without traffic.
+- Trips use straight-line distance, without traffic. The ETA of a batched order ignores the other stop.

@@ -29,8 +29,10 @@ test('accounts: register, login, and one error format', async () => {
     await t.api('GET', '/api/ops/delays', login.body.token),
     await t.api('GET', '/api/nope'),
     await t.api('POST', '/api/auth/login', undefined, '{broken'),
+    await t.api('GET', '/api/orders/%zz'),
+    await t.api('GET', `/api/orders/${'x'.repeat(300)}`),
   ]
-  assert.deepEqual(failures.map((f) => f.status), [401, 401, 401, 400, 404, 403, 404, 400])
+  assert.deepEqual(failures.slice(0, 9).map((f) => f.status), [401, 401, 401, 400, 404, 403, 404, 400, 400])
   for (const f of failures) {
     assert.equal(typeof f.body.error.code, 'string')
     assert.equal(typeof f.body.error.message, 'string')
@@ -57,6 +59,12 @@ test('totals are exact and common field spellings work', async () => {
   const res = await t.api('POST', '/api/orders', customer.token, body, { 'idempotency-key': randomUUID() })
   assert.equal(res.status, 201)
   assert.equal(res.body.total, 20.29)
+
+  const loose = { restaurant_id: restaurant.id, items: [{ price: 10.125 }], destination: 'Flat 4, MG Road' }
+  assert.equal((await t.api('POST', '/api/orders', customer.token, loose, { 'idempotency-key': randomUUID() })).body.total, 10.13)
+  const home = { lat: 12.95, lng: 77.6 }
+  const elsewhere = { ...loose, customer_location: home }
+  assert.deepEqual((await t.api('POST', '/api/orders', customer.token, elsewhere, { 'idempotency-key': randomUUID() })).body.drop, home)
 })
 
 test('20 parallel requests with one key create one order', async () => {
@@ -79,7 +87,8 @@ test('only legal transitions by the right people', async () => {
   assert.equal((await t.setStatus(order, restaurant, 'ACCEPTED')).body.error.code, 'PAYMENT_REQUIRED')
   assert.equal((await t.pay(order)).status, 200)
 
-  for (const status of ['READY', 'PLACED']) assert.ok([403, 409].includes((await t.setStatus(order, restaurant, status)).status))
+  for (const status of ['PLACED', 'READY', 'PICKED_UP', 'DELIVERED'])
+    assert.equal((await t.setStatus(order, restaurant, status)).body.error.code, 'ILLEGAL_TRANSITION', status)
   assert.equal((await t.setStatus(order, customer, 'ACCEPTED')).status, 403)
   assert.equal((await t.setStatus(order, otherRestaurant, 'ACCEPTED')).status, 403)
   assert.equal((await t.setStatus(order, stranger, 'CANCELLED')).status, 403)
@@ -129,6 +138,16 @@ test('webhook rejects forged, stale and wrong events, and counts repeats once', 
   assert.equal(await paid(), 'PAID')
 })
 
+test('a signed webhook counts with any content type', async () => {
+  const { sign } = await import('../src/signature.ts')
+  for (const type of ['text/plain', 'application/json; charset=utf-8', 'application/octet-stream']) {
+    const order = await t.place(customer, restaurant)
+    const raw = JSON.stringify({ id: `evt_${order.id}`, type: 'payment.succeeded', data: { order_id: order.id, amount: order.total } })
+    const headers = { 'x-signature': sign('whsec_test', raw), 'content-type': type }
+    assert.equal((await t.api('POST', '/api/payments/webhook', undefined, raw, headers)).status, 200, type)
+  }
+})
+
 test('a body changed after signing is rejected', async () => {
   const { sign } = await import('../src/signature.ts')
   const order = await t.place(customer, restaurant)
@@ -143,6 +162,11 @@ test('mock provider pays through the real webhook', async () => {
   const res = await t.api('POST', '/api/payments/mock', customer.token, { order_id: order.id })
   assert.equal(res.body.webhook_status, 200)
   assert.equal((await t.setStatus(order, restaurant, 'ACCEPTED')).status, 200)
+})
+
+test('eval actors work next to the date line', async () => {
+  const res = await t.api('POST', '/api/eval/actors', undefined, { riders: 20, near: { lat: 0, lng: 179.999 } })
+  assert.equal(res.body.riders.length, 20)
 })
 
 test('docs list every contract route', async () => {

@@ -79,6 +79,7 @@ async function placeOrder(customer: Actor, restaurant: Actor) {
 }
 
 async function runRider(rider: Actor, capacity: number, others: Actor[]) {
+  const rivals = others.filter((r) => r.id !== rider.id)
   let position = offset(CENTER, Math.random() * 3_000, Math.random() * 2 * Math.PI)
   let lastPing = 0
   const ignored = new Set<string>()
@@ -107,15 +108,16 @@ async function runRider(rider: Actor, capacity: number, others: Actor[]) {
           continue
         }
         // Three calls race: the rider twice, and another rider who tries to take the same offer.
-        const thief = others[Math.floor(Math.random() * others.length)]!
+        const thief = rivals[Math.floor(Math.random() * rivals.length)]
         const [first, second, theft] = await Promise.all([
           api('POST', `/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, rider.token),
           api('POST', `/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, rider.token),
-          api('POST', `/api/riders/${thief.id}/offers/${offer.offer_id}/accept`, thief.token),
+          thief && api('POST', `/api/riders/${thief.id}/offers/${offer.offer_id}/accept`, thief.token),
         ])
-        if (theft.status === 200 && thief.id !== rider.id) stolen++
-        if (first.status === 200 || second.status === 200) {
-          track.winners.push(rider.id)
+        if (theft?.status === 200) stolen++
+        const wins = [first, second].filter((r) => r.status === 200)
+        track.winners.push(...wins.map(() => rider.id))
+        if (wins.length) {
           track.assignedAt = Date.now()
           carrying.push({ id: offer.order_id, pickup: offer.pickup, drop: offer.drop, pickedUp: false, ticks: 0 })
           if (carrying.length > capacity) overCapacity++
