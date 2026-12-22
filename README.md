@@ -136,7 +136,7 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 ## Bonus features
 
 - **Batching:** a rider who is on the way to the same restaurant, with a drop within 1.5 km, is preferred over an idle rider up to 1 km closer. To see it, give two orders from one restaurant nearby `drop` points: the second offer has `batched: true`. Orders without a `drop` are never batched.
-- **Surge:** with 5 or more waiting orders and too few free riders, the search radius grows up to twice its size. To see it, make 6 orders READY near one rider: new offers have `surge` above 1.
+- **Surge:** with 5 or more waiting orders and too few free riders, the search radius grows up to twice its size. To see it, make 6 orders READY while no rider is near, then let one rider ping there: the offers have `surge` above 1.
 - **Rate limits per user:** 30 support questions and 600 new orders per minute, and 12,000 requests in total. Register and login allow 60 per minute per IP address. To see it, ask support 31 questions: the last gets 429.
 
 ## Test hooks
