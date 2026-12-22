@@ -36,10 +36,21 @@ let stolen = 0
 let overCapacity = 0
 let done = false
 
+/** macOS refuses bursts of more than 128 new connections. Those requests never reached the server, so they are sent again. */
+async function connect(url: string, init: RequestInit, tries = 10): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch (err) {
+    if (tries === 0 || (err as { cause?: { code?: string } }).cause?.code !== 'ECONNRESET') throw err
+    await sleep(50 + Math.random() * 100)
+    return connect(url, init, tries - 1)
+  }
+}
+
 async function api(method: string, path: string, token?: string, body?: unknown, headers: Record<string, string> = {}) {
   const raw = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
   const started = performance.now()
-  const res = await fetch(args.url + path, {
+  const res = await connect(args.url + path, {
     method,
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(raw ? { 'content-type': 'application/json' } : {}), ...headers },
     body: raw,
@@ -146,7 +157,7 @@ async function runRider(rider: Actor, capacity: number, others: Actor[]) {
 type Watched = { types: Set<string>; statuses: string[]; etas: number[] }
 async function watch(orderId: string, customer: Actor): Promise<Watched> {
   const seen: Watched = { types: new Set(), statuses: [], etas: [] }
-  const res = await fetch(`${args.url}/api/orders/${orderId}/track`, { headers: { authorization: `Bearer ${customer.token}` } })
+  const res = await connect(`${args.url}/api/orders/${orderId}/track`, { headers: { authorization: `Bearer ${customer.token}` } })
   let buffer = ''
   for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
     buffer += chunk
@@ -185,7 +196,8 @@ await Promise.all(
     } catch (err) {
       unexpected.push(String(err))
     }
-    if (i < WATCHED) watchers.push(watch([...orders].find(([, t]) => t.customer === customer)![0], customer))
+    const placed = [...orders].find(([, t]) => t.customer === customer)
+    if (i < WATCHED && placed) watchers.push(watch(placed[0], customer))
   }),
 )
 const deadline = Date.now() + 100_000

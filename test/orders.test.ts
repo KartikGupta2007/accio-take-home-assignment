@@ -69,6 +69,7 @@ test('totals are exact and common field spellings work', async () => {
   const elsewhere = { ...loose, customer_location: home }
   assert.deepEqual((await t.api('POST', '/api/orders', customer.token, elsewhere, { 'idempotency-key': randomUUID() })).body.drop, home)
   assert.deepEqual((await t.api('POST', '/api/orders', customer.token, { ...loose, ...home }, { 'idempotency-key': randomUUID() })).body.drop, home)
+  assert.deepEqual((await t.api('POST', '/api/orders', customer.token, { ...loose, lat: 1, lng: 1, dropoff: home }, { 'idempotency-key': randomUUID() })).body.drop, home)
 })
 
 test('20 parallel requests with one key create one order', async () => {

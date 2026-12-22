@@ -75,6 +75,8 @@ test('a model cannot borrow facts from another order, or invent a rider, a delay
   }
   assert.equal(await says('list_orders', 'Your order was cancelled.'), 'rules')
   assert.equal(await says('get_order_status', 'A rider has been assigned to your order.'), 'rules')
+  assert.equal(await says('get_order_status', 'A rider will be assigned once your order is ready.'), 'groq')
+  assert.equal(await says('get_order_status', 'A rider has not been assigned yet.'), 'groq')
   assert.equal(await says('get_delay_reasons', 'Sorry, your order is running late.'), 'rules')
   assert.equal(await says('get_delay_reasons', 'Your order is not late, so there is no delay to explain.'), 'groq')
   await t.pool.query(`UPDATE orders SET promised_at = now() - interval '9 minutes', placed_at = now() - interval '50 minutes' WHERE id = $1`, [order.id])

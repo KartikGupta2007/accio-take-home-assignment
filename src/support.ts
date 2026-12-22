@@ -100,7 +100,7 @@ export function isGrounded(answer: string, toolResults: string[]) {
       const claim = words.exec(clause)
       if (!claim) return false
       const wordsBefore = clause.slice(0, claim.index).trim().split(/\s+/).slice(-4).join(' ')
-      return !NOT_A_CLAIM.test(wordsBefore)
+      return !NOT_A_CLAIM.test(`${wordsBefore} ${claim[0]}`) // "a rider will be assigned" has the word inside
     }),
   )
   // Every number must come from a tool, which stops invented ETAs. Order ids are removed first.
