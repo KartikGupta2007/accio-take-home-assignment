@@ -142,7 +142,7 @@ async function releaseLostRiders() {
   const { rows: freed } = await pool.query(
     `WITH freed AS (
        UPDATE orders SET rider_id = NULL, assigned_at = NULL, next_dispatch_at = now()
-       WHERE rider_id = ANY($1) AND status = 'READY' RETURNING id)
+       WHERE id IN (SELECT id FROM orders WHERE rider_id = ANY($1) AND status = 'READY' FOR UPDATE SKIP LOCKED) RETURNING id)
      UPDATE offers SET status = 'ABANDONED', resolved_at = now()
      WHERE status = 'ACCEPTED' AND order_id IN (SELECT id FROM freed) RETURNING order_id`,
     [lost],
@@ -154,7 +154,11 @@ async function releaseLostRiders() {
 export async function sweep() {
   await removeSilentRiders()
   await releaseLostRiders()
-  await pool.query(`UPDATE offers SET status = 'EXPIRED', resolved_at = now() WHERE status = 'PENDING' AND expires_at <= now()`)
+  // Rows that someone holds are skipped until the next second, so one stuck transaction cannot stop all others.
+  await pool.query(
+    `UPDATE offers SET status = 'EXPIRED', resolved_at = now()
+     WHERE id IN (SELECT id FROM offers WHERE status = 'PENDING' AND expires_at <= now() FOR UPDATE SKIP LOCKED)`,
+  )
   const { rows } = await pool.query(
     `SELECT id FROM orders o
      WHERE status = 'READY' AND rider_id IS NULL AND next_dispatch_at <= now()
@@ -192,6 +196,8 @@ export async function startDispatcher() {
 
 export const closeQueues = () => dispatchQueue.close()
 
+const expired = () => new AppError(409, 'OFFER_EXPIRED', 'This offer expired and moved to the next rider')
+
 /** Lock order is always order, offer, rider. Every caller follows it, so they cannot deadlock. */
 async function resolveOffer(riderId: string, offerId: string, answer: 'ACCEPTED' | 'DECLINED') {
   const orderId = await tx(async (db) => {
@@ -207,7 +213,7 @@ async function resolveOffer(riderId: string, offerId: string, answer: 'ACCEPTED'
     const [order, offer] = [orders[0], offers[0]]
 
     if (offer.status === 'EXPIRED' || (offer.status === 'PENDING' && offer.late))
-      throw new AppError(409, 'OFFER_EXPIRED', 'This offer expired and moved to the next rider')
+      throw expired()
     if (offer.status !== 'PENDING')
       throw new AppError(409, 'OFFER_CLOSED', `This offer is already ${offer.status}`, { status: offer.status })
 
@@ -218,7 +224,12 @@ async function resolveOffer(riderId: string, offerId: string, answer: 'ACCEPTED'
       if (load.active >= load.capacity) throw new AppError(409, 'RIDER_FULL', 'You are at full capacity')
       await db.query('UPDATE orders SET rider_id = $2, assigned_at = now() WHERE id = $1', [id, riderId])
     }
-    await db.query('UPDATE offers SET status = $2, resolved_at = now() WHERE id = $1', [offerId, answer])
+    // Checked once more, because the wait for the rider's lock can outlast the offer.
+    const { rowCount: inTime } = await db.query(
+      'UPDATE offers SET status = $2, resolved_at = now() WHERE id = $1 AND expires_at > clock_timestamp()',
+      [offerId, answer],
+    )
+    if (!inTime) throw expired()
     return id
   })
   if (answer === 'ACCEPTED') await announceOrder(orderId)

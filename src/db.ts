@@ -14,9 +14,13 @@ pool.on('connect', (client) => client.on('error', (err) => console.error('postgr
 const OUTAGE_CODES = new Set(['57P01', '57P03', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'])
 
 /** True when Postgres is away, for example while it restarts. False when it answered with an error. */
-export const isOutage = (err: unknown) =>
+const isOutage = (err: unknown) =>
   err instanceof Error &&
   (OUTAGE_CODES.has((err as { code?: string }).code ?? '') || /^Connection terminated|not queryable/.test(err.message))
+
+/** Also true when every connection stayed busy. That is not retried, because more work would make it worse. */
+export const isUnavailable = (err: unknown) =>
+  isOutage(err) || (err instanceof Error && err.message.startsWith('timeout exceeded when trying to connect'))
 
 /** A restart takes a few seconds, so work waits for it instead of failing. */
 async function untilBack<T>(work: () => Promise<T>): Promise<T> {

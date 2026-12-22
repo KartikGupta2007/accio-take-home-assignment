@@ -13,11 +13,11 @@ const LAST = 'riders:last' // last known position of every rider
 
 export type RiderPosition = LatLng & { at: number }
 
-/** Pings never touch Postgres: one Redis round trip overwrites the old position. */
+/** Pings never touch Postgres: one Redis transaction, sent in one round trip, overwrites the old position. */
 export async function savePings(pings: (LatLng & { id: string })[]) {
   if (pings.length === 0) return
   const at = Date.now()
-  const pipe = redis.pipeline()
+  const pipe = redis.multi()
   for (const { id, lat, lng } of pings) {
     const position = JSON.stringify({ lat, lng, at })
     pipe.geoadd(GEO, lng, lat, id).zadd(SEEN, at, id).hset(LAST, id, position).publish(`rider:${id}`, position)

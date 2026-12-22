@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { orderAliases } from './aliases.ts'
 import type { App } from './app.ts'
@@ -180,11 +180,12 @@ async function createOrder(customerId: string, key: string, body: z.infer<typeof
   const promisedAt = new Date(Date.now() + (eta ?? 0) * 1.2 * 1000)
   const hash = createHash('sha256').update(JSON.stringify(body)).digest('hex')
 
-  // The unique index decides the winner when the same request arrives twice at once.
-  const { rowCount: created } = await pool.query(
-    `INSERT INTO orders (customer_id, restaurant_id, items, total, drop_lat, drop_lng, idempotency_key, request_hash, promised_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (customer_id, idempotency_key) DO NOTHING`,
-    [customerId, body.restaurant_id, JSON.stringify(body.items), total, drop.lat, drop.lng, key, hash, promisedAt],
+  // The unique index decides the winner when the same request arrives twice at once. The winner is the one whose id was saved.
+  const id = randomUUID()
+  await pool.query(
+    `INSERT INTO orders (id, customer_id, restaurant_id, items, total, drop_lat, drop_lng, idempotency_key, request_hash, promised_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (customer_id, idempotency_key) DO NOTHING`,
+    [id, customerId, body.restaurant_id, JSON.stringify(body.items), total, drop.lat, drop.lng, key, hash, promisedAt],
   )
   const { rows } = await pool.query<Order>(`${SELECT_ORDER} WHERE o.customer_id = $1 AND o.idempotency_key = $2`, [
     customerId, key,
@@ -192,7 +193,7 @@ async function createOrder(customerId: string, key: string, body: z.infer<typeof
   const order = rows[0]!
   if (order.request_hash !== hash)
     throw new AppError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was used with a different request body')
-  return { order, created: created === 1 }
+  return { order, created: order.id === id }
 }
 
 export async function changeStatus(user: User, id: string, to: Status): Promise<Order> {

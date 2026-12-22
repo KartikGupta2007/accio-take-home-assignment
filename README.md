@@ -15,11 +15,11 @@ createdb tomato
 cp .env.example .env        # set JWT_SECRET, for example with: openssl rand -hex 32
 npm install
 npm run dev                 # creates the tables, then listens on :3000
-npm test                    # creates its own databases; uses Redis databases 1 to 7
+npm test                    # creates its own databases; uses Redis databases 1 to 8
 npm run simulate -- --riders 100 --orders 300 --seconds 60
 ```
 
-`npm test` empties Redis databases 1 to 7 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
+`npm test` empties Redis databases 1 to 8 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
 
 ## How it works
 
@@ -93,7 +93,7 @@ A rider who is offline (60 seconds without a ping) and stays offline for another
 
 An order that is READY without a rider is visible in Postgres. The sweep queues it again, so a lost job, a killed worker or a Redis that lost all its data only delays dispatch. The sweep is a loop inside the app, because a schedule stored in Redis would be lost with it. Riders reappear with their next ping. 
 
-When Postgres restarts, requests wait for it for up to 10 seconds instead of failing, and an interrupted transaction runs again from the start. Only a commit whose answer was lost is not repeated, because it may have worked. After 10 seconds the answer is `503 UNAVAILABLE`.
+When Postgres restarts, requests wait for it for up to 10 seconds instead of failing, and an interrupted transaction runs again from the start. Only a commit whose answer was lost is not repeated, because it may have worked. After 10 seconds the answer is `503 UNAVAILABLE`. A request that finds every connection busy for 5 seconds gets the same answer.
 
 `test/resilience.test.ts` wipes Redis during a dispatch and cuts every Postgres connection under traffic.
 

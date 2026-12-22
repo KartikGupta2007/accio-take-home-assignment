@@ -47,18 +47,24 @@ export function trackingRoutes(app: App) {
       const res = reply.raw
 
       const send = (type: string) => {
-        if (closed) return
+        if (closed || res.writableEnded) return
+        // A slow client skips positions instead of filling memory; the next one replaces them anyway.
+        if (type !== 'status' && res.writableNeedDrain) return
         started = true
         const { id: order_id, status, rider, eta_seconds, eta_at } = presentOrder(order, position)
         // No `event:` line: EventSource.onmessage only receives unnamed events. The id tells a reconnect what was seen.
         res.write(`id: ${status}\ndata: ${JSON.stringify({ type, order_id, status, rider, eta_seconds, eta_at })}\n\n`)
-        if (status === 'DELIVERED' || status === 'CANCELLED') res.end()
+        if (status === 'DELIVERED' || status === 'CANCELLED') {
+          res.end()
+          // A client that never reads the rest would keep the stream open for good.
+          setTimeout(() => res.destroy(), REFRESH_MS).unref()
+        }
       }
 
       const onPing = (message: string) => {
         position = JSON.parse(message)
-        // A slow client skips positions instead of filling memory; the next one replaces them anyway.
-        if (started && !res.writableNeedDrain) send('location')
+        // Right after an accept, the pings can be faster than the order that names this rider.
+        if (started && order.rider_id === trackedRider) send('location')
       }
 
       const refresh = async (event?: string) => {
@@ -73,7 +79,8 @@ export function trackingRoutes(app: App) {
           trackedRider = latest.rider_id
           if (trackedRider) {
             stopRider = await subscribe(`rider:${trackedRider}`, onPing)
-            position = await lastPosition(trackedRider)
+            const last = await lastPosition(trackedRider)
+            position ??= last // a ping that came in meanwhile is newer
           }
         }
         // Two quick changes can both be in the database already. The timestamps show which steps were passed.
