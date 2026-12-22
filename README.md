@@ -2,7 +2,8 @@
 
 Backend that assigns the nearest free rider to a food order within seconds and streams the rider to the customer with a live ETA.
 
-- **API docs:** `/docs` (OpenAPI JSON at `/docs/json`)
+- **Live:** https://api-production-3aa7b317.up.railway.app
+- **API docs:** https://api-production-3aa7b317.up.railway.app/docs (OpenAPI JSON at `/docs/json`)
 - **Stack:** Node 24 and TypeScript (run directly, no build step), Fastify, Postgres, Redis, BullMQ
 
 ## Run it
