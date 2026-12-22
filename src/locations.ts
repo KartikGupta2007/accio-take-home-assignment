@@ -5,7 +5,7 @@ import { config } from './config.ts'
 import { pool } from './db.ts'
 import { errors, forbidden, notFound } from './errors.ts'
 import { latLng, type LatLng } from './geo.ts'
-import { redis } from './redis.ts'
+import { impatientRedis, redis } from './redis.ts'
 
 const GEO = 'riders:geo' // positions of online riders
 const SEEN = 'riders:seen' // last ping time of online riders
@@ -36,6 +36,10 @@ export async function lastPositions(riderIds: string[]) {
 }
 
 export const lastPosition = async (riderId: string) => (await lastPositions([riderId])).get(riderId) ?? null
+
+/** For answers about an order, which are right without the position too. A saved change must not end in an error. */
+export const positionIfKnown = (riderId: string | null): Promise<RiderPosition | null> =>
+  riderId ? impatientRedis.hget(LAST, riderId).then((raw) => raw && JSON.parse(raw)).catch(() => null) : Promise.resolve(null)
 
 export const isOnline = (p: RiderPosition | null) => p !== null && Date.now() - p.at < config.RIDER_OFFLINE_MS
 

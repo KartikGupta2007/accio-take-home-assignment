@@ -7,7 +7,7 @@ import { type Db, pool, tx } from './db.ts'
 import { requestDispatch } from './dispatch.ts'
 import { AppError, errors, forbidden, notFound } from './errors.ts'
 import { etaSeconds, latLng, type LatLng, type Trip } from './geo.ts'
-import { isOnline, lastPosition, type RiderPosition } from './locations.ts'
+import { isOnline, positionIfKnown, type RiderPosition } from './locations.ts'
 import { announceOrder } from './redis.ts'
 
 export const STATUSES = ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'] as const
@@ -122,7 +122,7 @@ export function presentOrder(o: Order, position: RiderPosition | null) {
   }
 }
 
-export const presentLive = async (o: Order) => presentOrder(o, o.rider_id ? await lastPosition(o.rider_id) : null)
+export const presentLive = async (o: Order) => presentOrder(o, await positionIfKnown(o.rider_id))
 
 const time = z.string().nullable()
 export const orderSchema = z.object({

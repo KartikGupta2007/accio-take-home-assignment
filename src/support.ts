@@ -5,7 +5,7 @@ import { anyRole, type User } from './auth.ts'
 import { config } from './config.ts'
 import { delayOf } from './delays.ts'
 import { AppError, errors } from './errors.ts'
-import { lastPosition } from './locations.ts'
+import { positionIfKnown } from './locations.ts'
 import { findOrder, orderFor, ordersOf, presentOrder, type Order, type Status, STATUSES } from './orders.ts'
 
 function describe(o: Order) {
@@ -32,7 +32,7 @@ function describe(o: Order) {
 const minutes = (seconds: number | null) => seconds && Math.max(1, Math.round(seconds / 60))
 
 async function statusFacts(order: Order) {
-  const view = presentOrder(order, order.rider_id ? await lastPosition(order.rider_id) : null)
+  const view = presentOrder(order, await positionIfKnown(order.rider_id))
   return {
     order_id: order.id,
     status: order.status,
@@ -45,7 +45,7 @@ async function statusFacts(order: Order) {
 }
 
 async function delayFacts(order: Order) {
-  const delay = await delayOf(order, order.rider_id ? await lastPosition(order.rider_id) : null)
+  const delay = await delayOf(order, await positionIfKnown(order.rider_id))
   return { order_id: order.id, status: order.status, ...delay }
 }
 

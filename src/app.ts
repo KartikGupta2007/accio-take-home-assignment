@@ -15,7 +15,7 @@ import { evalRoutes } from './eval.ts'
 import { locationRoutes } from './locations.ts'
 import { orderRoutes } from './orders.ts'
 import { paymentRoutes } from './payments.ts'
-import { limiterRedis, redis } from './redis.ts'
+import { impatientRedis, redis } from './redis.ts'
 import { supportRoutes } from './support.ts'
 import { TRACK_URL, trackingRoutes } from './tracking.ts'
 
@@ -95,7 +95,7 @@ export async function buildApp(): Promise<App> {
   await app.register(rateLimit, {
     max: config.RATE_LIMIT_PER_MIN,
     timeWindow: '1 minute',
-    redis: limiterRedis,
+    redis: impatientRedis,
     nameSpace: 'rate:',
     skipOnError: true,
     // Per user when the token is valid, so users behind one IP do not share a limit.

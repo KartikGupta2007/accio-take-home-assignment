@@ -17,8 +17,8 @@ const connect = (options: RedisOptions) => {
 const patient = { commandTimeout: 10_000, maxRetriesPerRequest: null }
 export const redis = connect(patient)
 const subscriber = connect(patient)
-/** Fails at once while Redis is away. Then nobody is limited, which is better than everybody waiting. */
-export const limiterRedis = connect({ maxRetriesPerRequest: 1 })
+/** Fails at once while Redis is away. For what a request can do without: rate limits, announcements, and the position in an order. */
+export const impatientRedis = connect({ maxRetriesPerRequest: 1 })
 
 const listeners = new Map<string, Set<(message: string) => void>>()
 subscriber.on('message', (channel, message) => listeners.get(channel)?.forEach((fn) => fn(message)))
@@ -50,6 +50,6 @@ export async function subscribe(channel: string, fn: (message: string) => void) 
 
 /** Tells every open tracking stream that this order changed. The order is already saved, so a lost message is not fatal. */
 export const announceOrder = (orderId: string) =>
-  redis.publish(`order:${orderId}`, '').catch((err) => console.error('announce failed', err))
+  impatientRedis.publish(`order:${orderId}`, '').catch((err) => console.error('announce failed', err))
 
-export const closeRedis = () => Promise.all([redis, subscriber, limiterRedis].map((client) => client.quit()))
+export const closeRedis = () => Promise.all([redis, subscriber, impatientRedis].map((client) => client.quit()))

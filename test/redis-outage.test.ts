@@ -44,20 +44,28 @@ test('a status change reaches the stream at once when the subscriber was reconne
 
 test('while Redis is away requests still get an answer, and afterwards everything is back at once', async () => {
   const order = await t.place(customer, restaurant)
+  const held = await t.readyOrder(customer, restaurant)
+  const offer = await until(async () => (await t.ping(rider, near)) && (await t.offersOf(rider))[0])
+  await t.accept(rider, offer.offer_id)
   const read = (ms: number) => get(`${t.url}/api/orders/${order.id}`, customer.token, ms)
   await proxy.down()
-  const away = sleep(11_000)
+  const away = sleep(14_000)
   assert.equal(await read(2_000), 200) // needs only Postgres
+  // Saved in Postgres, so it must not end in an error. The rider would try again and get 409.
+  const from = Date.now()
+  for (const status of ['PICKED_UP', 'DELIVERED']) assert.equal((await t.setStatus(held, rider, status)).status, 200)
+  assert.equal((await t.pay(order)).status, 200)
+  assert.ok(Date.now() - from < 5_000, `three writes took ${Date.now() - from} ms`)
   const lost = await t.ping(rider, near) // needs Redis
   assert.deepEqual([lost.status, lost.body.error?.code], [503, 'UNAVAILABLE'])
   await away
   await proxy.up()
   await until(async () => (await read(2_000)) === 200, 2_000)
   assert.equal((await t.ping(rider, near)).status, 200)
-  const from = Date.now()
+  const ready = Date.now()
   await t.readyOrder(customer, restaurant)
   await until(async () => (await t.offersOf(rider))[0])
-  assert.ok(Date.now() - from < 3_000, `the offer took ${Date.now() - from} ms`)
+  assert.ok(Date.now() - ready < 3_000, `the offer took ${Date.now() - ready} ms`)
 })
 
 test('requests recover when the host behind the open connections vanishes', async () => {

@@ -15,11 +15,11 @@ createdb tomato
 cp .env.example .env        # set JWT_SECRET, for example with: openssl rand -hex 32
 npm install
 npm run dev                 # creates the tables, then listens on :3000
-npm test                    # creates its own databases; uses Redis databases 1 to 8
+npm test                    # creates its own databases; uses Redis databases 1 to 10
 npm run simulate -- --riders 100 --orders 300 --seconds 60
 ```
 
-`npm test` empties Redis databases 1 to 8 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
+`npm test` empties Redis databases 1 to 10 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
 
 ## How it works
 
@@ -95,7 +95,11 @@ An order that is READY without a rider is visible in Postgres. The sweep queues 
 
 When Postgres restarts, requests wait for it for up to 10 seconds instead of failing, and an interrupted transaction runs again from the start. Only a commit whose answer was lost is not repeated, because it may have worked. After 10 seconds the answer is `503 UNAVAILABLE`. A request that finds every connection busy for 5 seconds gets the same answer.
 
-`test/resilience.test.ts` wipes Redis during a dispatch and cuts every Postgres connection under traffic.
+While Redis is away, orders and payments still work: rate limits are skipped and the rider's position is `null`. Pings and new offers wait for it in the same way: 10 seconds, then `503`. Streams stay open through both outages, and read their order again as soon as Redis is back, so no status change is lost.
+
+On `SIGTERM` the app takes no new connections, lets running requests finish, ends the streams (clients connect again by themselves) and exits within 10 seconds.
+
+`test/resilience.test.ts` wipes Redis during a dispatch and cuts every Postgres connection under traffic. `test/postgres-outage.test.ts` and `test/redis-outage.test.ts` put a proxy in front of each and take it away: refused connections, dead connections, a host name that does not resolve, and a shutdown in the middle.
 
 ## Live tracking
 
