@@ -61,6 +61,38 @@ test('every Groq key and model is a fallback, and a used-up one is not asked aga
   assert.match(invented.answer, /payment/)
 })
 
+test('a model cannot borrow facts from another order, or invent a rider, a delay or its cause', async () => {
+  const { customers: [buyer] } = (await t.actors({ restaurants: 0 })) as any
+  const cancelled = await t.place(buyer, restaurant)
+  await t.setStatus(cancelled, buyer, 'CANCELLED')
+  const order = await t.place(buyer, restaurant)
+  await t.pay(order)
+  /** The model calls one tool and then gives this answer. Returns who answered the customer. */
+  const says = async (tool: string, answer: string) => {
+    const call = { id: 'c1', type: 'function', function: { name: tool, arguments: JSON.stringify({ order_id: order.id }) } }
+    groq = (_key, _model, round) => Response.json({ choices: [{ message: round === 2 ? { tool_calls: [call] } : { content: answer } }] })
+    return (await ask({ question: 'Where is it, and why is it late?', order_id: order.id }, buyer)).body.source
+  }
+  assert.equal(await says('list_orders', 'Your order was cancelled.'), 'rules')
+  assert.equal(await says('get_order_status', 'A rider has been assigned to your order.'), 'rules')
+  assert.equal(await says('get_delay_reasons', 'Sorry, your order is running late.'), 'rules')
+  assert.equal(await says('get_delay_reasons', 'Your order is not late, so there is no delay to explain.'), 'groq')
+  await t.pool.query(`UPDATE orders SET promised_at = now() - interval '9 minutes', placed_at = now() - interval '50 minutes' WHERE id = $1`, [order.id])
+  assert.equal(await says('get_delay_reasons', 'Your order is late because of heavy traffic.'), 'rules')
+  assert.equal(await says('get_delay_reasons', 'Sorry, your order is running late.'), 'groq')
+  groq = () => new Response('', { status: 500 })
+})
+
+test('without an id, the question is about the active order and not a newer finished one', async () => {
+  const { customers: [buyer] } = (await t.actors({ restaurants: 0 })) as any
+  const active = await t.place(buyer, restaurant)
+  const mistake = await t.place(buyer, restaurant)
+  await t.setStatus(mistake, buyer, 'CANCELLED')
+  assert.equal((await ask({ question: 'Where is my order?' }, buyer)).body.order_id, active.id)
+  await t.setStatus(active, buyer, 'CANCELLED')
+  assert.equal((await ask({ question: 'Where is my order?' }, buyer)).body.order_id, mistake.id)
+})
+
 test('ops sees late orders with a reason', async () => {
   const order = await t.place(customer, restaurant)
   await t.pay(order)

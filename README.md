@@ -114,7 +114,7 @@ curl -N -H "Authorization: Bearer $TOKEN" $URL/api/orders/$ORDER/track
 
 Every event has the same data: `{type, order_id, status, rider: {id, location, online, last_seen_at}, eta_seconds, eta_at}`. Events have no `event:` name, so `EventSource.onmessage` receives all of them. The stream ends after DELIVERED or CANCELLED. An `EventSource` then reconnects by itself and gets 204, which stops it.
 
-The ETA adds the remaining preparation time, the rider's trip to the restaurant, 2 minutes of handover and the trip to the customer. A rider with several orders is assumed to drive to the nearest next stop, and each stop on the way counts. It assumes 25 km/h and roads 1.3 times longer than a straight line. A rider at the door still shows 60 seconds, because 0 means delivered.
+The ETA adds the remaining preparation time, the rider's trip to the restaurant, 2 minutes of handover and the trip to the customer. A rider with several orders is assumed to drive to the nearest next stop, and each stop on the way counts. It assumes 25 km/h and roads 1.3 times longer than a straight line. A rider at the door still shows 10 seconds, because 0 means delivered.
 
 ## Payments
 
@@ -127,7 +127,7 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 ## AI support
 
-`POST /api/support/ask` with `{question, order_id?}`. Without `order_id`, it uses the order id written in the question, or else the caller's latest order. The model can only call three tools that read the caller's own orders. Its answer is then checked in code: a claimed status must match a tool result, and every number must appear in one. If the check fails, or no model is reachable, a rule-based answer built from the same data is sent. The same happens when the model takes longer than 4 seconds or the order changes status while it writes. `status` and `eta_minutes` in the response always come from the database.
+`POST /api/support/ask` with `{question, order_id?}`. Without `order_id`, it uses the order id written in the question, or else the caller's newest active order. The model can only call three tools that read the caller's own orders. Its answer is then checked in code: a claimed status, delay or rider must match a tool result for this order, and every number must appear in one. Causes that no tool knows, such as traffic, are rejected. If the check fails, or no model is reachable, a rule-based answer built from the same data is sent. The same happens when the model takes longer than 4 seconds or the order changes status while it writes. `status` and `eta_minutes` in the response always come from the database.
 
 `GROQ_API_KEYS` takes several keys and `GROQ_MODELS` several models. Groq limits each key and model separately, so every pair is a fallback: the first model on every key, then the next model, then the rules. A pair that is out of quota is skipped until Groq says it may be asked again. The check understands English, so answers are in English.
 
@@ -135,9 +135,9 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 ## Bonus features
 
-- **Batching:** a rider who is on the way to the same restaurant, with a drop within 1.5 km, is preferred over an idle rider up to 1 km closer.
-- **Surge:** with 5 or more waiting orders and too few free riders, the search radius grows up to twice its size. The offer shows the `surge` factor.
-- **Rate limits per user:** 30 support questions and 600 new orders per minute, and 12,000 requests in total. Register and login allow 60 per minute per IP address.
+- **Batching:** a rider who is on the way to the same restaurant, with a drop within 1.5 km, is preferred over an idle rider up to 1 km closer. To see it, give two orders from one restaurant nearby `drop` points: the second offer has `batched: true`. Orders without a `drop` are never batched.
+- **Surge:** with 5 or more waiting orders and too few free riders, the search radius grows up to twice its size. To see it, make 6 orders READY near one rider: new offers have `surge` above 1.
+- **Rate limits per user:** 30 support questions and 600 new orders per minute, and 12,000 requests in total. Register and login allow 60 per minute per IP address. To see it, ask support 31 questions: the last gets 429.
 
 ## Test hooks
 

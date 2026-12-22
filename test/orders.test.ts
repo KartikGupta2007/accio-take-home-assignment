@@ -32,6 +32,9 @@ test('accounts: register, login, and one error format', async () => {
     await t.api('GET', '/api/orders/%zz'),
     await t.api('GET', `/api/orders/${'x'.repeat(300)}`),
   ]
+  const longHeader = await t.api('GET', '/api/orders', customer.token, undefined, { 'x-long': 'k'.repeat(20_000) })
+  assert.equal(longHeader.status, 431)
+  failures.push(longHeader)
   assert.deepEqual(failures.slice(0, 9).map((f) => f.status), [401, 401, 401, 400, 404, 403, 404, 400, 400])
   for (const f of failures) {
     assert.equal(typeof f.body.error.code, 'string')
@@ -65,6 +68,7 @@ test('totals are exact and common field spellings work', async () => {
   const home = { lat: 12.95, lng: 77.6 }
   const elsewhere = { ...loose, customer_location: home }
   assert.deepEqual((await t.api('POST', '/api/orders', customer.token, elsewhere, { 'idempotency-key': randomUUID() })).body.drop, home)
+  assert.deepEqual((await t.api('POST', '/api/orders', customer.token, { ...loose, ...home }, { 'idempotency-key': randomUUID() })).body.drop, home)
 })
 
 test('20 parallel requests with one key create one order', async () => {
@@ -138,6 +142,14 @@ test('webhook rejects forged, stale and wrong events, and counts repeats once', 
   assert.equal(await paid(), 'PAID')
 })
 
+test('a signed event of another type is confirmed and ignored', async () => {
+  const order = await t.place(customer, restaurant)
+  const failed = { id: randomUUID(), type: 'payment.failed', data: { order_id: order.id, reason: 'card declined' } }
+  assert.equal((await t.webhook(failed)).status, 200)
+  assert.equal((await t.webhook(failed, 'wrong-secret')).status, 401)
+  assert.equal((await t.api('GET', `/api/orders/${order.id}`, customer.token)).body.payment_status, 'PENDING')
+})
+
 test('a signed webhook counts with any content type', async () => {
   const { sign } = await import('../src/signature.ts')
   for (const type of ['text/plain', 'application/json; charset=utf-8', 'application/octet-stream']) {
@@ -175,4 +187,6 @@ test('docs list every contract route', async () => {
     '/api/orders', '/api/orders/{id}', '/api/orders/{id}/status', '/api/orders/{id}/track', '/api/riders/{id}/location',
     '/api/riders/{id}/offers', '/api/riders/{id}/offers/{offerId}/accept', '/api/payments/webhook', '/api/support/ask', '/api/eval/actors',
   ]) assert.ok(paths[path], path)
+  assert.deepEqual(Object.keys(paths['/api/orders/{id}/track'].get.responses['200'].content), ['text/event-stream'])
+  assert.ok(paths['/api/payments/webhook'].post.parameters.some((p: any) => p.name === 'x-signature'))
 })

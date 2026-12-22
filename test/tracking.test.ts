@@ -49,7 +49,7 @@ test('the customer sees status, rider movement and a shrinking ETA', async () =>
   }
   const etas = byHeader.events.filter((e) => e.type === 'location').map((e) => e.eta_seconds)
   assert.deepEqual(etas, etas.toSorted((a, b) => b - a))
-  assert.ok(etas.at(-1) === 60 && etas[0] > 300, `ETAs were ${etas}`)
+  assert.ok(etas.at(-1) < 25 && etas[0] > 300 && new Set(etas).size === etas.length, `ETAs were ${etas}`)
 
   await t.setStatus(order, rider, 'DELIVERED')
   await Promise.all([byHeader.finished, byQuery.finished])
@@ -60,6 +60,8 @@ test('the customer sees status, rider movement and a shrinking ETA', async () =>
   const late = t.openStream(`/api/orders/${order.id}/track?token=${customer.token}`)
   await late.finished
   assert.deepEqual(late.events.map((e) => e.status), ['DELIVERED'])
+  const head = await fetch(`${t.url}/api/orders/${order.id}/track?token=${customer.token}`, { method: 'HEAD', signal: AbortSignal.timeout(2_000) })
+  assert.equal(head.status, 404)
   const again = await fetch(`${t.url}/api/orders/${order.id}/track?token=${customer.token}`, { headers: { 'last-event-id': 'DELIVERED' } })
   assert.equal(again.status, 204)
 

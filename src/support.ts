@@ -77,18 +77,28 @@ const CLAIMS: [RegExp, Status[]][] = [
   [/\baccepted\b/i, ['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED']],
   [/\bwaiting for (the )?(restaurant|payment)\b/i, ['PLACED']],
 ]
+/** The same for facts other than the status. A cause that no tool named, such as traffic, is always invented. */
+const FACT_CLAIMS: [RegExp, fact: string][] = [
+  [/\b(late|delay(ed|s)?|behind schedule)\b/i, '"is_late":true'],
+  [/\brider\b.*\b(assigned|found)\b/i, '"rider_assigned":true'],
+  [/\b(traffic|weather|rain|storm|accident|strike|technical|staff|demand)\b/i, 'never a cause we know'],
+]
 const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi
-const NOT_A_CLAIM = /\b(not|once|when|until|after|before|if|will|should|to be)\b|n['’]t\b/i
+const NOT_A_CLAIM = /\b(no|not|once|when|until|after|before|if|will|should|to be)\b|n['’]t\b/i
 
 export function isGrounded(answer: string, toolResults: string[]) {
   const facts = toolResults.join('\n')
   const known = STATUSES.filter((s) => facts.includes(`"status":"${s}"`))
   if (known.length === 0) return false
   const clauses = answer.split(/[.!?,;:\n]+|\s(?:and|but)\s/)
-  const inventsStatus = clauses.some((clause) =>
-    CLAIMS.some(([words, statuses]) => {
+  const falseClaims = [
+    ...CLAIMS.filter(([, statuses]) => !statuses.some((s) => known.includes(s))),
+    ...FACT_CLAIMS.filter(([, fact]) => !facts.includes(fact)),
+  ].map(([words]) => words)
+  const inventsFact = clauses.some((clause) =>
+    falseClaims.some((words) => {
       const claim = words.exec(clause)
-      if (!claim || statuses.some((s) => known.includes(s))) return false
+      if (!claim) return false
       const wordsBefore = clause.slice(0, claim.index).trim().split(/\s+/).slice(-4).join(' ')
       return !NOT_A_CLAIM.test(wordsBefore)
     }),
@@ -96,7 +106,7 @@ export function isGrounded(answer: string, toolResults: string[]) {
   // Every number must come from a tool, which stops invented ETAs. Order ids are removed first.
   const numbers = new Set(facts.replace(UUID, '').match(/\d+/g))
   const inventsNumber = (answer.replace(UUID, '').match(/\d+/g) ?? []).some((n) => !numbers.has(n))
-  return !inventsStatus && !inventsNumber
+  return !inventsFact && !inventsNumber
 }
 
 const orderIdParam = {
@@ -199,7 +209,9 @@ async function answer(user: User, order: Order, question: string) {
     try {
       // One slow route must leave time for the next one.
       const reply = await askModel(route, user, order, question, AbortSignal.any([signal, AbortSignal.timeout(2_500)]))
-      if (reply.answer && isGrounded(reply.answer, reply.results))
+      // Facts about the user's other orders must not pass as facts about this one.
+      const facts = reply.results.filter((r) => r.startsWith(`{"order_id":"${order.id}"`))
+      if (reply.answer && isGrounded(reply.answer, facts))
         return { answer: reply.answer, source: 'groq', tools_used: reply.tools }
       console.warn(`support: ${route.model} answer failed the grounding check`)
       break
@@ -214,6 +226,12 @@ async function answer(user: User, order: Order, question: string) {
   }
 }
 
+/** The newest order that is still under way, or else the newest one. */
+async function currentOrder(user: User): Promise<Order | undefined> {
+  const orders = await ordersOf(user, 20)
+  return orders.find((o) => o.status !== 'DELIVERED' && o.status !== 'CANCELLED') ?? orders[0]
+}
+
 export function supportRoutes(app: App) {
   app.post(
     '/api/support/ask',
@@ -225,7 +243,7 @@ export function supportRoutes(app: App) {
         tags: ['support'],
         summary: 'Ask about an order',
         description:
-          'Without order_id, the order named in the question is used, or else the latest order of the caller. ' +
+          'Without order_id, the order named in the question is used, or else the newest active order of the caller. ' +
           'status and eta_minutes always come from the database.',
         body: z.object({ question: z.string().trim().min(1).max(1_000), order_id: z.uuid().optional() }),
         response: {
@@ -246,7 +264,7 @@ export function supportRoutes(app: App) {
     async (req) => {
       const { question } = req.body
       const orderId = req.body.order_id ?? question.match(UUID)?.[0]
-      const asked = orderId ? await orderFor(req.user, orderId) : (await ordersOf(req.user, 1))[0]
+      const asked = orderId ? await orderFor(req.user, orderId) : await currentOrder(req.user)
       if (!asked)
         return {
           answer: 'I could not find any orders on your account.',

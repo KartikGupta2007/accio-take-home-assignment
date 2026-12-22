@@ -101,6 +101,23 @@ test('a second order from the same restaurant is batched to the rider on that ro
   assert.ok(Math.abs(withStop - (await eta()) - 120) <= 1) // the first drop is on the way, so it costs only the handover
 })
 
+test('without a drop there is no shared route, so the nearest rider gets the offer', async () => {
+  const near = newCity()
+  const { riders: [busy, idle], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 2, near })) as any
+  await t.ping(busy, north(near, 100))
+  await t.ping(idle, north(near, 700))
+  const first = await t.readyOrder(customer, restaurant)
+  await t.accept(busy, (await firstOffer(busy, first.id)).offer_id)
+  await t.ping(busy, north(near, 900))
+  await t.ping(idle, north(near, 100))
+  const second = await t.readyOrder(customer, restaurant)
+  const offers = await until(async () => {
+    const { rows } = await t.pool.query('SELECT rider_id, batched FROM offers WHERE order_id = $1 ORDER BY created_at', [second.id])
+    return rows.length > 0 && rows
+  })
+  assert.deepEqual(offers[0], { rider_id: idle.id, batched: false })
+})
+
 test('surge widens the search when orders outnumber riders', async () => {
   const near = newCity()
   const { riders: [rider], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 1, near, rider_capacity: 5 })) as any

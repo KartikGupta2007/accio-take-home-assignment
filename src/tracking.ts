@@ -14,6 +14,7 @@ export function trackingRoutes(app: App) {
     TRACK_URL,
     {
       onRequest: anyRole,
+      exposeHeadRoute: false, // a HEAD request would wait for the end of the stream
       schema: {
         tags: ['orders'],
         summary: 'Live tracking (Server-Sent Events)',
@@ -24,7 +25,11 @@ export function trackingRoutes(app: App) {
           'Browsers cannot set headers on EventSource, so `?token=` is accepted here.',
         params: z.object({ id: z.uuid() }),
         querystring: z.object({ token: z.string().optional() }),
-        response: { 200: z.string().describe('text/event-stream'), 204: z.null().describe('Already finished'), ...errors },
+        response: {
+          200: { description: 'The stream', content: { 'text/event-stream': { schema: z.string() } } },
+          204: z.null().describe('Already finished'),
+          ...errors,
+        },
       },
     },
     async (req, reply) => {

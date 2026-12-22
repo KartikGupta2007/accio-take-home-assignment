@@ -65,9 +65,12 @@ export function paymentRoutes(app: App) {
       {
         config: { rateLimit: false },
         // Runs before validation: an unsigned caller learns nothing about the expected body.
-        preValidation: async (req) => {
+        preValidation: async (req, reply) => {
           const problem = signatureProblem(config.WEBHOOK_SECRET, req.rawBody ?? Buffer.alloc(0), req.headers['x-signature'])
           if (problem) throw new AppError(401, 'INVALID_SIGNATURE', problem)
+          // Other events may have any shape. Without a 200 the provider would send them again and again.
+          const type = (req.body as { type?: unknown } | null)?.type
+          if (typeof type === 'string' && type !== 'payment.succeeded') return reply.send({ received: true, duplicate: false })
         },
         schema: {
           tags: ['payments'],
@@ -76,6 +79,7 @@ export function paymentRoutes(app: App) {
           description:
             'Header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. ' +
             'Signatures older than 5 minutes return 401. A repeated event id returns 200 with duplicate true and changes nothing.',
+          headers: z.object({ 'x-signature': z.string().optional() }),
           body: event,
           response: { 200: z.object({ received: z.literal(true), duplicate: z.boolean() }), ...errors },
         },

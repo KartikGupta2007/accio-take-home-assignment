@@ -33,6 +33,14 @@ const createServer = () =>
     trustProxy: (_address: string, hop: number) => hop === 0,
     bodyLimit: 64 * 1024,
     forceCloseConnections: true,
+    // Requests that Node cannot parse never become a request object.
+    clientErrorHandler: (err: NodeJS.ErrnoException, socket) => {
+      const [status, message] =
+        err.code === 'HPE_HEADER_OVERFLOW' ? ['431 Request Header Fields Too Large', 'The request headers are too large'] : ['400 Bad Request', 'Malformed HTTP request']
+      const body = JSON.stringify({ error: { code: 'BAD_REQUEST', message } })
+      if (socket.writable) socket.write(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`)
+      socket.destroy(err)
+    },
     // Broken URLs fail before routing, so the normal error handler never sees them.
     frameworkErrors: (err, _req, reply) => {
       reply.raw

@@ -25,8 +25,8 @@ const ROAD_FACTOR = 1.3
 const SPEED_MPS = 25 / 3.6
 const HANDOVER_S = 120
 const FIND_RIDER_S = 300
-// 0 means delivered, so a rider at the door still shows a minute.
-const AT_THE_DOOR_S = 60
+// 0 means delivered, so a rider at the door still shows a few seconds.
+const AT_THE_DOOR_S = 10
 
 const travelS = (a: LatLng, b: LatLng) => (distanceM(a, b) * ROAD_FACTOR) / SPEED_MPS
 

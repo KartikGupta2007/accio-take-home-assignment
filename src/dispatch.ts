@@ -6,7 +6,7 @@ import { requireRole } from './auth.ts'
 import { config } from './config.ts'
 import { type Db, pool, tx } from './db.ts'
 import { AppError, errors, forbidden, notFound } from './errors.ts'
-import { latLng } from './geo.ts'
+import { distanceM, latLng } from './geo.ts'
 import { nearbyRiders, offlineRiders, removeSilentRiders } from './locations.ts'
 import { findOrder, type Order } from './orders.ts'
 import { announceOrder } from './redis.ts'
@@ -76,6 +76,8 @@ async function rankRiders(order: Order) {
   const nearby = await nearbyRiders(order.pickup, radius * MAX_SURGE)
   if (nearby.length === 0) return { surge: 1, riders: [] }
 
+  // An order without its own drop has no route to share.
+  const batchRadius = distanceM(order.pickup, order.drop) > 0 ? BATCH_DROP_RADIUS_M : 0
   const { rows } = await pool.query(
     `SELECT r.id,
        (SELECT count(*) FROM offers f WHERE f.rider_id = r.id AND f.order_id = $2) AS tries,
@@ -87,7 +89,7 @@ async function rankRiders(order: Order) {
                       + (SELECT count(*) FROM offers p WHERE p.rider_id = r.id AND p.status = 'PENDING')
        AND NOT EXISTS (SELECT 1 FROM offers d WHERE d.rider_id = r.id AND d.order_id = $2
                        AND d.status = 'DECLINED' AND d.resolved_at > now() - interval '1 minute')`,
-    [nearby.map((r) => r.id), order.id, order.restaurant_id, order.drop.lat, order.drop.lng, BATCH_DROP_RADIUS_M ** 2],
+    [nearby.map((r) => r.id), order.id, order.restaurant_id, order.drop.lat, order.drop.lng, batchRadius ** 2],
   )
   const free = new Map(rows.map((r) => [r.id, r]))
   const candidates: Candidate[] = nearby.filter((r) => free.has(r.id)).map((r) => ({ ...r, ...free.get(r.id) }))
