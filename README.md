@@ -1,0 +1,148 @@
+# Tomato dispatch
+
+Backend that assigns the nearest free rider to a food order within seconds and streams the rider to the customer with a live ETA.
+
+- **API docs:** `/docs` (OpenAPI JSON at `/docs/json`)
+- **Stack:** Node 24 and TypeScript (run directly, no build step), Fastify, Postgres, Redis, BullMQ
+
+## Run it
+
+Needs Node 24+, Postgres and Redis.
+
+```bash
+createdb tomato
+cp .env.example .env        # set JWT_SECRET, for example with: openssl rand -hex 32
+npm install
+npm run dev                 # creates the tables, then listens on :3000
+npm test                    # creates its own databases; uses Redis databases 1 to 6
+npm run simulate -- --riders 100 --orders 300 --seconds 60
+```
+
+`npm test` empties Redis databases 1 to 6 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
+
+## How it works
+
+```
+ customer ──POST /orders──▶ ┌──────────┐  orders, offers, payments   ┌──────────┐
+ provider ──webhook───────▶ │   API    │ ──────────────────────────▶ │ Postgres │ source of truth
+ restaurant ──READY───────▶ │          │                             └────▲─────┘
+                            └──┬───▲───┘                                  │ row locks
+ rider ──ping / 5 s────────────┤   │ SSE                                  │
+                            ┌──▼───┴───┐   job per READY order   ┌────────┴────────┐
+                            │  Redis   │ ──────────────────────▶ │ dispatch worker │
+                            │ GEO, pub/│ ◀── nearest riders ──── │ + 1 s sweep     │
+                            │ sub,queue│                         └─────────────────┘
+                            └──────────┘
+```
+
+| Module | Job |
+|---|---|
+| `src/orders.ts` | State machine, idempotent creation, order JSON |
+| `src/dispatch.ts` | Queue, worker, sweep, offers, accept and decline |
+| `src/locations.ts` | Pings, nearest-rider query, offline detection |
+| `src/tracking.ts` | SSE stream |
+| `src/geo.ts` | Distance and ETA |
+| `src/payments.ts`, `src/signature.ts` | Webhook and mock provider |
+| `src/support.ts`, `src/delays.ts` | AI support and delay reasons |
+
+### Order states
+
+| From | To | Who |
+|---|---|---|
+| PLACED | ACCEPTED | restaurant, only after payment |
+| ACCEPTED | READY | restaurant |
+| READY | PICKED_UP | the assigned rider |
+| PICKED_UP | DELIVERED | the assigned rider |
+| PLACED, ACCEPTED | CANCELLED | customer or restaurant |
+| READY | CANCELLED | restaurant |
+
+Everything else returns `409 ILLEGAL_TRANSITION`. Admins may make any legal move. Cancelling a paid order sets `payment_status` to `REFUND_DUE`.
+
+## Design questions
+
+### How is double assignment prevented?
+
+Postgres decides. Redis and the queue only suggest, so a duplicate job or a stale position cannot cause a wrong assignment.
+
+1. **One live offer per order.** A partial unique index allows one `PENDING` offer per order, and another allows one `ACCEPTED` offer. Two workers that dispatch the same order cannot both succeed.
+2. **One transaction per accept.** It locks the order, the offer and the rider, in that order. Then it checks that the order is still READY and free, that the offer is live, and that the rider has room. Every path locks in the same order, so they cannot deadlock.
+3. **Capacity is counted, not stored.** Load is counted from the orders table while the rider row is locked. There is no counter that could drift. A live offer reserves a slot, so a rider is never offered more than they can carry.
+
+`test/race.test.ts` runs parallel workers, duplicate accepts and riders who try to take each other's offers.
+
+### What happens when a rider accepts after the timeout?
+
+They get `409 OFFER_EXPIRED` and nothing changes. The check uses `clock_timestamp()` after the locks are held, so it does not depend on the sweep having run, and time spent waiting for a lock counts too. A sweep runs every second, marks the offer `EXPIRED` and queues the order again. Riders who already missed this order go to the back of the line.
+
+Repeating a **successful** accept returns 200 again, so a rider app can safely retry after a lost response.
+
+### How do location writes scale?
+
+A ping never touches Postgres. It is one Redis round trip that overwrites the last position (`GEOADD`), the last-seen time (`ZADD`) and the last known position (`HSET`), then publishes it. Memory depends on the number of riders, not the number of pings. 10,000 riders that ping every 5 seconds make 2,000 pings per second.
+
+The next step would be one GEO key per city, which spreads the load over a Redis cluster. API instances are stateless, so more can be added behind a load balancer.
+
+Riders silent for 60 seconds are skipped by every nearest-rider query and removed by the sweep.
+
+### What if something crashes?
+
+An order that is READY without a rider is visible in Postgres. The sweep queues it again, so a lost job, a Redis restart or a killed worker only delays dispatch.
+
+## Live tracking
+
+`GET /api/orders/:id/track` is a Server-Sent Events stream. Send the JWT in the `Authorization` header. Browsers cannot set headers on `EventSource`, so `?token=` works on this route too.
+
+```bash
+curl -N -H "Authorization: Bearer $TOKEN" $URL/api/orders/$ORDER/track
+```
+
+| Event | When |
+|---|---|
+| `snapshot` | On connect |
+| `status` | The status or the rider changed |
+| `location` | The rider sent a ping |
+| `eta` | Every 10 seconds |
+
+Every event has the same data: `{type, order_id, status, rider: {id, location, online, last_seen_at}, eta_seconds, eta_at}`. The stream ends after DELIVERED or CANCELLED.
+
+The ETA adds the remaining preparation time, the rider's trip to the restaurant, 2 minutes of handover and the trip to the customer. It assumes 25 km/h and roads 1.3 times longer than a straight line.
+
+## Payments
+
+- The signature covers the raw bytes and is compared in constant time. Forged, changed or missing signatures get 401.
+- Signatures more than 5 minutes old get 401.
+- A repeated event id gets 200 with `duplicate: true` and changes nothing. The event row and the payment commit together.
+- An amount that differs from the order total gets 422.
+
+`POST /api/payments/mock` lets a customer pay through this same webhook during a demo.
+
+## AI support
+
+`POST /api/support/ask` with `{question, order_id?}`. The model can only call three tools that read the caller's own orders. Its answer is then checked in code: a claimed status must match a tool result, and every number must appear in one. If the check fails, or no model is reachable, a rule-based answer built from the same data is sent. `status` and `eta_minutes` in the response always come from the database.
+
+Models are tried in this order: Groq, Gemini, rules. The check understands English, so answers are in English.
+
+`GET /api/ops/delays` (admin) lists late orders with a classified reason, such as `KITCHEN_DELAY` or `NO_RIDER_AVAILABLE`. It compares the time spent in each stage with a budget. No model is involved.
+
+## Bonus features
+
+- **Batching:** a rider who is on the way to the same restaurant, with a drop within 1.5 km, is preferred over an idle rider up to 1 km closer.
+- **Surge:** with 5 or more waiting orders and too few free riders, the search radius grows up to twice its size. The offer shows the `surge` factor.
+- **Rate limits per user:** 30 support questions and 600 new orders per minute, and 12,000 requests in total. Register and login allow 60 per minute per IP address.
+
+## Test hooks
+
+`EVAL_HOOKS=true` enables `POST /api/eval/actors` and `POST /api/payments/mock`. Restaurants are created exactly at `near`. Riders start online 1 to 2 km away and go offline after 60 seconds without a ping.
+
+## Choices where the brief is open
+
+- Payment marks the order as paid. The restaurant still accepts it, because a kitchen can be full.
+- The brief has no menu, so prices come with the order (default 100). A real system must read them from a menu.
+- `drop` is optional and defaults to the restaurant's location. Common spellings such as `quantity` and `restaurantId` are accepted.
+
+## Not built
+
+- An accepted order is not taken back if the rider then disappears. Ops sees it as `RIDER_OFFLINE`.
+- `REFUND_DUE` is only a marker. No refund is sent.
+- Tokens last one day and cannot be revoked.
+- Trips use straight-line distance, without traffic.

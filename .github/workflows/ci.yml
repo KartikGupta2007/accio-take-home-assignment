@@ -1,0 +1,33 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 15
+      redis:
+        image: redis:8
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: The image boots and survives a small simulation
+        run: |
+          docker build -t tomato .
+          docker run -d --name tomato --network host -e DATABASE_URL=$TEST_DATABASE_URL -e REDIS_URL=redis://localhost:6379 \
+            -e JWT_SECRET=$(openssl rand -hex 32) -e WEBHOOK_SECRET=whsec_ci -e EVAL_HOOKS=true tomato
+          curl -sf --retry 20 --retry-delay 1 --retry-all-errors localhost:3000/healthz
+          npm run simulate -- --riders 20 --orders 30 --seconds 10 --secret whsec_ci || (docker logs tomato && exit 1)

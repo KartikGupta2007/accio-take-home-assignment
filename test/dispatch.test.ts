@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { startApp, until } from './helpers.ts'
+
+const TTL = 1_500
+const t = await startApp('dispatch', 2, { OFFER_TTL_MS: String(TTL) })
+
+// Each test uses its own city, so riders of one test are never near orders of another.
+let city = 0
+const newCity = () => ({ lat: 10 + city++, lng: 77 })
+const north = (at: { lat: number; lng: number }, meters: number) => ({ lat: at.lat + meters / 111_320, lng: at.lng })
+const orderOf = async (id: string) => (await t.pool.query('SELECT * FROM orders WHERE id = $1', [id])).rows[0]
+const firstOffer = (rider: any, orderId?: string) =>
+  until(async () => (await t.offersOf(rider)).find((o) => !orderId || o.order_id === orderId))
+
+test('the nearest rider gets the offer, delivers, and frees the slot', async () => {
+  const near = newCity()
+  const { riders: [far, close], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 2, near })) as any
+  await t.ping(far, north(near, 900))
+  await t.ping(close, north(near, 100))
+  const order = await t.readyOrder(customer, restaurant)
+  const offer = await firstOffer(close)
+  assert.equal(offer.order_id, order.id)
+  assert.equal((await t.offersOf(far)).length, 0)
+
+  assert.equal((await t.setStatus(order, close, 'PICKED_UP')).status, 403)
+  assert.equal((await t.accept(far, offer.offer_id)).status, 404)
+  assert.equal((await t.accept(close, offer.offer_id)).status, 200)
+  assert.equal((await t.accept(close, offer.offer_id)).status, 200) // a retry is safe
+  assert.equal((await orderOf(order.id)).rider_id, close.id)
+  assert.equal((await t.setStatus(order, close, 'PICKED_UP')).status, 200)
+  assert.equal((await t.setStatus(order, close, 'DELIVERED')).status, 200)
+  assert.equal((await t.setStatus(order, close, 'DELIVERED')).status, 409)
+  assert.equal((await t.api('GET', `/api/riders/${close.id}`, close.token)).body.active_orders, 0)
+})
+
+test('a late accept gets 409 and the offer moves to the next rider', async () => {
+  const near = newCity()
+  const { riders: [second, first], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 2, near })) as any
+  await t.ping(second, north(near, 500))
+  await t.ping(first, north(near, 50))
+  const order = await t.readyOrder(customer, restaurant)
+  const missed = await firstOffer(first)
+  await sleep(TTL)
+  const late = await t.accept(first, missed.offer_id)
+  assert.equal(late.status, 409)
+  assert.equal(late.body.error.code, 'OFFER_EXPIRED')
+  const next = await firstOffer(second, order.id)
+  assert.equal((await t.accept(second, next.offer_id)).status, 200)
+  assert.equal((await orderOf(order.id)).rider_id, second.id)
+})
+
+test('a declined offer moves on at once', async () => {
+  const near = newCity()
+  const { riders: [second, first], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 2, near })) as any
+  await t.ping(second, north(near, 500))
+  await t.ping(first, north(near, 50))
+  await t.readyOrder(customer, restaurant)
+  const offer = await firstOffer(first)
+  assert.equal((await t.api('POST', `/api/riders/${first.id}/offers/${offer.offer_id}/decline`, first.token)).status, 200)
+  assert.equal((await t.accept(first, offer.offer_id)).body.error.code, 'OFFER_CLOSED')
+  await firstOffer(second)
+  assert.equal((await t.offersOf(first)).length, 0)
+})
+
+test('cancelling withdraws the live offer', async () => {
+  const near = newCity()
+  const { riders: [rider], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 1, near })) as any
+  await t.ping(rider, near)
+  const order = await t.readyOrder(customer, restaurant)
+  const offer = await firstOffer(rider)
+  assert.equal((await t.setStatus(order, restaurant, 'CANCELLED')).status, 200)
+  assert.equal((await t.offersOf(rider)).length, 0)
+  assert.equal((await t.accept(rider, offer.offer_id)).status, 409)
+})
+
+test('a second order from the same restaurant is batched to the rider on that route', async () => {
+  const near = newCity()
+  const { riders: [idle, busy], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 2, near })) as any
+  const drop = north(near, 2_000)
+  await t.ping(idle, north(near, 700))
+  await t.ping(busy, north(near, 100))
+  const first = await t.readyOrder(customer, restaurant, { drop })
+  await t.accept(busy, (await firstOffer(busy, first.id)).offer_id)
+  // The idle rider is now closer, but the busy one passes this restaurant and this street anyway.
+  await t.ping(busy, north(near, 800))
+  await t.ping(idle, north(near, 300))
+  const second = await t.readyOrder(customer, restaurant, { drop: north(drop, 300) })
+  const offer = await firstOffer(busy, second.id)
+  assert.equal(offer.batched, true)
+})
+
+test('surge widens the search when orders outnumber riders', async () => {
+  const near = newCity()
+  const { riders: [rider], restaurants: [restaurant], customers: [customer] } = (await t.actors({ riders: 1, near, rider_capacity: 5 })) as any
+  await t.ping(rider, north(near, 7_000)) // outside the normal 5 km
+  await Promise.all(Array.from({ length: 6 }, () => t.readyOrder(customer, restaurant)))
+  await t.ping(rider, north(near, 7_000))
+  const offer = await firstOffer(rider)
+  assert.ok(offer.surge > 1)
+})
