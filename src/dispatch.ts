@@ -7,7 +7,7 @@ import { config } from './config.ts'
 import { type Db, pool, tx } from './db.ts'
 import { AppError, errors, forbidden, notFound } from './errors.ts'
 import { latLng } from './geo.ts'
-import { nearbyRiders, removeSilentRiders } from './locations.ts'
+import { nearbyRiders, offlineRiders, removeSilentRiders } from './locations.ts'
 import { findOrder, type Order } from './orders.ts'
 import { announceOrder } from './redis.ts'
 
@@ -121,9 +121,37 @@ export async function dispatch(orderId: string) {
   )
 }
 
-/** Runs every second: expires offers and queues every READY order that has no live offer. */
+/**
+ * Offline riders who hold orders they have not collected, with the time this process first saw them offline.
+ * Counting from here, not from their last ping, means that a Redis which lost all pings costs nobody an order.
+ */
+const missingSince = new Map<string, number>()
+
+/** Takes uncollected orders back from riders who stay offline. Collected food stays with its rider. */
+async function releaseLostRiders() {
+  const { rows: holders } = await pool.query(`SELECT DISTINCT rider_id AS id FROM orders WHERE status = 'READY' AND rider_id IS NOT NULL`)
+  const offline = new Set(await offlineRiders(holders.map((r) => r.id)))
+  for (const id of missingSince.keys()) if (!offline.has(id)) missingSince.delete(id)
+  for (const id of offline) if (!missingSince.has(id)) missingSince.set(id, Date.now())
+  const lost = [...missingSince].filter(([, since]) => Date.now() - since >= config.RIDER_GRACE_MS).map(([id]) => id)
+  if (lost.length === 0) return
+
+  // One statement, so an order is never free while its old offer still counts as accepted.
+  const { rows: freed } = await pool.query(
+    `WITH freed AS (
+       UPDATE orders SET rider_id = NULL, assigned_at = NULL, next_dispatch_at = now()
+       WHERE rider_id = ANY($1) AND status = 'READY' RETURNING id)
+     UPDATE offers SET status = 'ABANDONED', resolved_at = now()
+     WHERE status = 'ACCEPTED' AND order_id IN (SELECT id FROM freed) RETURNING order_id`,
+    [lost],
+  )
+  await Promise.all(freed.map((r) => announceOrder(r.order_id)))
+}
+
+/** Runs every second: expires offers, frees orders of lost riders and queues every READY order that has no live offer. */
 export async function sweep() {
   await removeSilentRiders()
+  await releaseLostRiders()
   await pool.query(`UPDATE offers SET status = 'EXPIRED', resolved_at = now() WHERE status = 'PENDING' AND expires_at <= now()`)
   const { rows } = await pool.query(
     `SELECT id FROM orders o

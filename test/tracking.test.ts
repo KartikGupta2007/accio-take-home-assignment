@@ -7,27 +7,6 @@ const t = await startApp('tracking', 3)
 const near = { lat: 12.9716, lng: 77.5946 }
 const north = (meters: number) => ({ lat: near.lat + meters / 111_320, lng: near.lng })
 
-function openStream(path: string, headers: Record<string, string> = {}) {
-  const events: any[] = []
-  const state = { events, ended: false }
-  const finished = (async () => {
-    const res = await fetch(t.url + path, { headers })
-    assert.equal(res.status, 200)
-    assert.match(res.headers.get('content-type')!, /text\/event-stream/)
-    let buffer = ''
-    for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
-      const parts = (buffer + chunk).split('\n\n')
-      buffer = parts.pop()!
-      for (const part of parts) {
-        assert.doesNotMatch(part, /^event:/m) // EventSource.onmessage ignores named events
-        events.push(JSON.parse(part.split('data: ')[1]!))
-      }
-    }
-    state.ended = true
-  })()
-  return Object.assign(state, { finished })
-}
-
 test('the ETA counts the other stops of the rider', () => {
   const at = (meters: number) => north(meters)
   const base = { pickup: at(0), prep_minutes: 15, accepted_at: null, rider: at(0) }
@@ -49,8 +28,8 @@ test('the customer sees status, rider movement and a shrinking ETA', async () =>
   assert.equal((await t.api('GET', `/api/orders/${order.id}/track`, stranger.token)).status, 403)
   assert.equal((await t.api('GET', `/api/orders/${order.id}/track`)).status, 401)
 
-  const byHeader = openStream(`/api/orders/${order.id}/track`, { authorization: `Bearer ${customer.token}` })
-  const byQuery = openStream(`/api/orders/${order.id}/track?token=${customer.token}`)
+  const byHeader = t.openStream(`/api/orders/${order.id}/track`, { authorization: `Bearer ${customer.token}` })
+  const byQuery = t.openStream(`/api/orders/${order.id}/track?token=${customer.token}`)
   await until(async () => byHeader.events.length && byQuery.events.length)
   assert.equal(byHeader.events[0].type, 'snapshot')
   assert.equal(byHeader.events[0].rider, null)
@@ -78,7 +57,7 @@ test('the customer sees status, rider movement and a shrinking ETA', async () =>
   assert.equal(byHeader.events.at(-1).eta_seconds, 0)
   assert.equal(byHeader.events.at(-1).rider.location, null)
   // A new viewer still gets the final state. A reconnect that has seen it is told to stop.
-  const late = openStream(`/api/orders/${order.id}/track?token=${customer.token}`)
+  const late = t.openStream(`/api/orders/${order.id}/track?token=${customer.token}`)
   await late.finished
   assert.deepEqual(late.events.map((e) => e.status), ['DELIVERED'])
   const again = await fetch(`${t.url}/api/orders/${order.id}/track?token=${customer.token}`, { headers: { 'last-event-id': 'DELIVERED' } })

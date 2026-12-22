@@ -39,7 +39,7 @@ npm run simulate -- --riders 100 --orders 300 --seconds 60
 | Module | Job |
 |---|---|
 | `src/orders.ts` | State machine, idempotent creation, order JSON |
-| `src/dispatch.ts` | Queue, worker, sweep, offers, accept and decline |
+| `src/dispatch.ts` | Queue, worker, sweep, offers, accept, decline, orders of lost riders |
 | `src/locations.ts` | Pings, nearest-rider query, offline detection |
 | `src/tracking.ts` | SSE stream |
 | `src/geo.ts` | Distance and ETA |
@@ -84,6 +84,10 @@ A ping never touches Postgres. It is one Redis round trip that overwrites the la
 The next step would be one GEO key per city, which spreads the load over a Redis cluster. API instances are stateless, so more can be added behind a load balancer.
 
 Riders silent for 60 seconds are skipped by every nearest-rider query and removed by the sweep.
+
+### What if a rider disappears after accepting?
+
+A rider who is offline (60 seconds without a ping) and stays offline for another 60 seconds loses every order they have not collected yet. The order goes back to the queue, the old offer becomes `ABANDONED`, and the customer's stream shows the change. The second minute keeps a short loss of signal from costing a rider the order. It is counted from when the app first saw the rider offline, so a Redis that lost all pings does not free every order at once.
 
 ### What if something crashes?
 
@@ -147,7 +151,7 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 ## Not built
 
-- An accepted order is not taken back if the rider then disappears. Ops sees it as `RIDER_OFFLINE`.
+- Food that was already collected is not reassigned if its rider disappears, because the food is with them. Ops sees the late order as `RIDER_OFFLINE`.
 - `REFUND_DUE` is only a marker. No refund is sent.
 - Tokens last one day and cannot be revoked.
 - Trips use straight-line distance, without traffic.

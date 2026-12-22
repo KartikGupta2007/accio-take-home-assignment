@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS offers (
   order_id uuid NOT NULL REFERENCES orders (id),
   rider_id uuid NOT NULL REFERENCES riders (id),
   status text NOT NULL DEFAULT 'PENDING'
-    CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'CANCELLED')),
+    CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'CANCELLED', 'ABANDONED')),
   distance_m int NOT NULL,
   surge numeric(3, 2) NOT NULL DEFAULT 1,
   batched boolean NOT NULL DEFAULT false,
@@ -64,6 +64,13 @@ CREATE TABLE IF NOT EXISTS offers (
   expires_at timestamptz NOT NULL,
   resolved_at timestamptz
 );
+-- ABANDONED came later: databases from before it need the wider check.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'offers_status_check' AND pg_get_constraintdef(oid) LIKE '%ABANDONED%') THEN
+    ALTER TABLE offers DROP CONSTRAINT offers_status_check, ADD CONSTRAINT offers_status_check
+      CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'CANCELLED', 'ABANDONED'));
+  END IF;
+END $$;
 -- The database itself refuses a second live offer or a second winner for one order.
 CREATE UNIQUE INDEX IF NOT EXISTS offers_one_pending ON offers (order_id) WHERE status = 'PENDING';
 CREATE UNIQUE INDEX IF NOT EXISTS offers_one_accepted ON offers (order_id) WHERE status = 'ACCEPTED';

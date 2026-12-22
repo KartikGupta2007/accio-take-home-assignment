@@ -61,11 +61,15 @@ export function trackingRoutes(app: App) {
         if (closed || (!started && event !== 'snapshot')) return
         const before = order
         const latest = (await findOrder(id)) ?? order
-        if (latest.rider_id && latest.rider_id !== trackedRider) {
+        if (latest.rider_id !== trackedRider) {
           stopRider()
+          stopRider = () => {}
+          position = null
           trackedRider = latest.rider_id
-          stopRider = await subscribe(`rider:${trackedRider}`, onPing)
-          position = await lastPosition(trackedRider)
+          if (trackedRider) {
+            stopRider = await subscribe(`rider:${trackedRider}`, onPing)
+            position = await lastPosition(trackedRider)
+          }
         }
         // Two quick changes can both be in the database already. The timestamps show which steps were passed.
         if (started)

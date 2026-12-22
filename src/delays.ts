@@ -12,7 +12,7 @@ export const REASONS = {
   RESTAURANT_SLOW_TO_ACCEPT: 'The restaurant took long to accept the order',
   KITCHEN_DELAY: 'The kitchen is taking longer than its usual preparation time',
   NO_RIDER_AVAILABLE: 'No rider with free capacity was available nearby',
-  RIDERS_NOT_RESPONDING: 'Riders nearby did not accept the delivery',
+  RIDERS_NOT_RESPONDING: 'Riders nearby did not take the delivery or stopped responding',
   RIDER_SLOW_TO_PICKUP: 'The rider took long to reach the restaurant',
   TRANSIT_DELAY: 'The trip to the customer is taking longer than expected',
   RIDER_OFFLINE: 'The rider has stopped sending their location',
@@ -57,7 +57,7 @@ export function explainDelay(o: Input, missedOffers: number, rider: RiderPositio
   return { is_late: true, minutes_late: minutesLate, primary_reason: reasons[0]!.code, reasons }
 }
 
-const MISSED_OFFERS = `(SELECT count(*) FROM offers f WHERE f.order_id = o.id AND f.status IN ('EXPIRED', 'DECLINED'))`
+const MISSED_OFFERS = `(SELECT count(*) FROM offers f WHERE f.order_id = o.id AND f.status IN ('EXPIRED', 'DECLINED', 'ABANDONED'))`
 
 export async function delayOf(order: Order, rider: RiderPosition | null) {
   const { rows } = await pool.query(`SELECT ${MISSED_OFFERS} AS missed FROM orders o WHERE o.id = $1`, [order.id])

@@ -45,9 +45,15 @@ export async function nearbyRiders(center: LatLng, radiusM: number, limit = 500)
     GEO, 'FROMLONLAT', center.lng, center.lat, 'BYRADIUS', radiusM, 'm', 'ASC', 'COUNT', limit, 'WITHDIST',
   )) as [string, string][]
   if (found.length === 0) return []
-  const seen = await redis.zmscore(SEEN, ...found.map(([id]) => id))
+  const offline = new Set(await offlineRiders(found.map(([id]) => id)))
+  return found.filter(([id]) => !offline.has(id)).map(([id, dist]) => ({ id, distance_m: Number(dist) }))
+}
+
+export async function offlineRiders(riderIds: string[]) {
+  if (riderIds.length === 0) return []
+  const seen = await redis.zmscore(SEEN, ...riderIds)
   const oldest = Date.now() - config.RIDER_OFFLINE_MS
-  return found.filter((_, i) => Number(seen[i] ?? 0) > oldest).map(([id, dist]) => ({ id, distance_m: Number(dist) }))
+  return riderIds.filter((_, i) => Number(seen[i] ?? 0) <= oldest)
 }
 
 /** Lua keeps this atomic, so a ping that lands in between cannot be lost. */

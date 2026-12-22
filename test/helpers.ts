@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -92,7 +93,27 @@ export async function startApp(name: string, redisDb: number, env: Record<string
     await setStatus(order, restaurant, 'READY')
     return order as { id: string; total: number }
   }
-  return { url, pool, api, actors, place, webhook, pay, setStatus, ping, offersOf, accept, readyOrder }
+  function openStream(path: string, headers: Record<string, string> = {}) {
+    const events: any[] = []
+    const state = { events, ended: false }
+    const finished = (async () => {
+      const res = await fetch(url + path, { headers })
+      assert.equal(res.status, 200)
+      assert.match(res.headers.get('content-type')!, /text\/event-stream/)
+      let buffer = ''
+      for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
+        const parts = (buffer + chunk).split('\n\n')
+        buffer = parts.pop()!
+        for (const part of parts) {
+          assert.doesNotMatch(part, /^event:/m) // EventSource.onmessage ignores named events
+          events.push(JSON.parse(part.split('data: ')[1]!))
+        }
+      }
+      state.ended = true
+    })()
+    return Object.assign(state, { finished })
+  }
+  return { url, pool, api, actors, place, webhook, pay, setStatus, ping, offersOf, accept, readyOrder, openStream }
 }
 
 export async function until<T>(check: () => Promise<T | undefined | null | false>, ms = 8_000): Promise<T> {
