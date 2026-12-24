@@ -4,6 +4,7 @@ Backend that assigns the nearest free rider to a food order within seconds and s
 
 - **Live:** https://api-production-3aa7b317.up.railway.app
 - **API docs:** https://api-production-3aa7b317.up.railway.app/docs (OpenAPI JSON at `/docs/json`)
+- **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) explains the design with diagrams
 - **Stack:** Node 24 and TypeScript (run directly, no build step), Fastify, Postgres, Redis, BullMQ
 
 ## Run it
@@ -19,9 +20,85 @@ npm test                    # creates its own databases; uses Redis databases 1 
 npm run simulate -- --riders 100 --orders 300 --seconds 60
 ```
 
-`npm test` empties Redis databases 1 to 10 on `TEST_REDIS_URL` (default `redis://localhost:6379`).
+`npm test` empties Redis databases 1 to 10 on `TEST_REDIS_URL` (default `redis://localhost:6379`). To keep your own data safe, give it a separate Redis:
+
+```bash
+redis-server --port 6399 --save "" --daemonize yes
+TEST_REDIS_URL=redis://localhost:6399 npm test
+redis-cli -p 6399 shutdown nosave
+```
+
+## Try it
+
+This takes one order from creation to delivery. It needs `jq` and a server with `EVAL_HOOKS=true`, such as the live one.
+
+```bash
+URL=http://localhost:3000   # or https://api-production-3aa7b317.up.railway.app
+api() { curl -s "$URL$1" -H "Authorization: Bearer $2" -H 'Content-Type: application/json' "${@:3}"; }
+
+# One rider, one restaurant and one customer, in a place where no other rider competes
+ACTORS=$(api /api/eval/actors "" -d '{"riders":1,"restaurants":1,"customers":1,"near":{"lat":10,"lng":70}}')
+CUSTOMER=$(jq -r '.customers[0].token' <<<"$ACTORS")
+SHOP=$(jq -r '.restaurants[0].token' <<<"$ACTORS");  SHOP_ID=$(jq -r '.restaurants[0].id' <<<"$ACTORS")
+RIDER=$(jq -r '.riders[0].token' <<<"$ACTORS");      RIDER_ID=$(jq -r '.riders[0].id' <<<"$ACTORS")
+
+ORDER=$(api /api/orders "$CUSTOMER" -H "Idempotency-Key: $(uuidgen)" \
+  -d "{\"restaurant_id\":\"$SHOP_ID\",\"items\":[{\"name\":\"Soup\",\"qty\":2,\"price\":150}]}" | jq -r .id)
+api /api/payments/mock "$CUSTOMER" -d "{\"order_id\":\"$ORDER\"}" | jq -c .
+api "/api/orders/$ORDER/status" "$SHOP" -d '{"status":"ACCEPTED"}' | jq -c '{status, eta_seconds}'
+api "/api/orders/$ORDER/status" "$SHOP" -d '{"status":"READY"}' | jq -c '{status, eta_seconds}'
+
+sleep 1   # the dispatcher makes the offer
+OFFER=$(api "/api/riders/$RIDER_ID/offers" "$RIDER" | jq -r '.offers[0].offer_id')
+api "/api/riders/$RIDER_ID/offers/$OFFER/accept" "$RIDER" -X POST | jq -c .
+api "/api/orders/$ORDER/status" "$RIDER" -d '{"status":"PICKED_UP"}' | jq -c '{status, eta_seconds}'
+api "/api/orders/$ORDER/status" "$RIDER" -d '{"status":"DELIVERED"}' | jq -c '{status, eta_seconds}'
+```
+
+To watch it live, run this in a second terminal after the order is created: `curl -N -H "Authorization: Bearer $CUSTOMER" "$URL/api/orders/$ORDER/track"`, with the same three values.
+
+## API
+
+Send the JWT as `Authorization: Bearer <token>`. Every error has the shape `{"error": {"code", "message", "details?"}}`. The full schemas are in the [API docs](https://api-production-3aa7b317.up.railway.app/docs).
+
+| Route | Who | What |
+|---|---|---|
+| `POST /api/auth/register`, `POST /api/auth/login` | anyone | Get an account and a JWT |
+| `POST /api/orders` | customer | Create an order, needs an `Idempotency-Key` header |
+| `GET /api/orders`, `GET /api/orders/:id` | owner, admin | Orders with live ETA |
+| `POST /api/orders/:id/status` | depends on the move | Move an order to its next [status](#order-states) |
+| `GET /api/orders/:id/track` | owner, admin | [Live tracking](#live-tracking) stream |
+| `POST /api/riders/:id/location` | that rider | Location ping |
+| `GET /api/riders/:id`, `GET /api/riders/:id/offers` | that rider, admin | Rider state, live offers |
+| `POST /api/riders/:id/offers/:offerId/accept`, `.../decline` | that rider | Answer an offer |
+| `POST /api/payments/webhook` | payment provider | [Signed payment event](#payments) |
+| `POST /api/support/ask` | anyone logged in | [Ask about an order](#ai-support) |
+| `GET /api/ops/delays` | admin | Late orders with reasons |
+| `GET /healthz` | anyone | Checks Postgres and Redis |
+| `POST /api/eval/actors`, `POST /api/payments/mock` | anyone, customer | [Test hooks](#test-hooks) |
+
+## Configuration
+
+The app checks these on start and stops if a required one is missing.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL`, `REDIS_URL` | required | Connections |
+| `JWT_SECRET` | required | At least 32 characters |
+| `WEBHOOK_SECRET` | required | Shared with the payment provider |
+| `PORT` | `3000` | |
+| `EVAL_HOOKS` | `false` | Turns on the [test hooks](#test-hooks) |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | Creates or updates an admin on start |
+| `GROQ_API_KEYS`, `GROQ_MODELS` | none, two GPT-OSS models | Comma-separated. Without a key, rules answer support questions |
+| `OFFER_TTL_MS` | `30000` | How long a rider can accept |
+| `RIDER_OFFLINE_MS`, `RIDER_GRACE_MS` | `60000` each | Silence until offline, then until uncollected orders move on |
+| `DISPATCH_RADIUS_M` | `5000` | Search radius without surge |
+| `RATE_LIMIT_PER_MIN` | `12000` | Requests per user |
+| `LOG_LEVEL` | `info` | |
 
 ## How it works
+
+Postgres decides, Redis only suggests. [ARCHITECTURE.md](ARCHITECTURE.md) has the data model, the flows and the trade-offs.
 
 ```
  customer ──POST /orders──▶ ┌──────────┐  orders, offers, payments   ┌──────────┐
@@ -88,7 +165,7 @@ Riders silent for 60 seconds are skipped by every nearest-rider query and remove
 
 ### Which order goes first when riders are scarce?
 
-The one that waited longest. An order that finds no rider tries again every 2 seconds. When a rider delivers, declines or loses an order to a cancellation, the app queues the oldest waiting orders near that rider at once, so a newer order cannot take the slot first.
+The one that waited longest. An order that finds no rider tries again every 2 seconds. When a rider delivers, declines or loses an order to a cancellation, the app queues the oldest waiting orders near that rider at once, so newer orders do not overtake them. One rare case is left, see [Not built](#not-built).
 
 ### What if a rider disappears after accepting?
 
@@ -152,6 +229,8 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 `EVAL_HOOKS=true` enables `POST /api/eval/actors` and `POST /api/payments/mock`. Restaurants are created exactly at `near`. Riders start online 1 to 2 km away and go offline after 60 seconds without a ping.
 
+**Keep it off in a real deployment.** These routes give tokens to anyone and mark orders as paid without money.
+
 ## Choices where the brief is open
 
 - Payment marks the order as paid. The restaurant still accepts it, because a kitchen can be full.
@@ -162,5 +241,8 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 - Food that was already collected is not reassigned if its rider disappears, because the food is with them. Ops sees the late order as `RIDER_OFFLINE`, and an admin can cancel it.
 - `REFUND_DUE` is only a marker. No refund is sent.
+- Orders that are never paid or never accepted are not cancelled automatically.
+- Riders ask for offers with `GET /api/riders/:id/offers`. There is no push notification.
+- If a rider becomes free just as the oldest order's last try is ending, a newer order can get the slot first. The older one tries again within about 2 seconds.
 - Tokens last one day and cannot be revoked.
 - Trips use straight-line distance, without traffic.
