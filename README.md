@@ -56,6 +56,7 @@ npm run simulate -- --riders 100 --orders 300 --seconds 60
 | PICKED_UP | DELIVERED | the assigned rider |
 | PLACED, ACCEPTED | CANCELLED | customer or restaurant |
 | READY | CANCELLED | restaurant |
+| PICKED_UP | CANCELLED | only an admin, for example when the rider disappeared with the food |
 
 Everything else returns `409 ILLEGAL_TRANSITION`. A legal move by a role that can never make it, such as a customer who sets ACCEPTED, returns 403. Admins may make any legal move. Cancelling a paid order sets `payment_status` to `REFUND_DUE`.
 
@@ -159,7 +160,7 @@ The ETA adds the remaining preparation time, the rider's trip to the restaurant,
 
 ## Not built
 
-- Food that was already collected is not reassigned if its rider disappears, because the food is with them. Ops sees the late order as `RIDER_OFFLINE`.
+- Food that was already collected is not reassigned if its rider disappears, because the food is with them. Ops sees the late order as `RIDER_OFFLINE`, and an admin can cancel it.
 - `REFUND_DUE` is only a marker. No refund is sent.
 - Tokens last one day and cannot be revoked.
 - Trips use straight-line distance, without traffic.

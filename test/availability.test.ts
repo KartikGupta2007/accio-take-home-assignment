@@ -51,7 +51,7 @@ async function acceptedOrder(at: { lat: number; lng: number }) {
   const offer = await until(async () => (await t.ping(first, at)) && (await t.offersOf(first))[0])
   assert.equal((await t.accept(first, offer.offer_id)).status, 200)
   const riderNow = async () => (await t.api('GET', `/api/orders/${order.id}`, customer.token)).body.rider_id
-  return { first, second, customer, order, offer, riderNow }
+  return { first, second, restaurant, customer, order, offer, riderNow }
 }
 const keepPinging = async (rider: { id: string; token: string }, at: object, ms: number) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(250)) await t.ping(rider, at)
@@ -94,6 +94,19 @@ test('collected food stays with its rider, and a Redis restart takes no orders a
   await keepPinging(waiting.first, { lat: 40, lng: 77 }, OFFLINE + GRACE + 1_500)
   assert.equal(await collected.riderNow(), collected.first.id)
   assert.equal(await waiting.riderNow(), waiting.first.id)
+})
+
+test('only an admin can cancel after pickup, which marks a refund and frees the rider', async () => {
+  const { first, restaurant, customer, order } = await acceptedOrder({ lat: 45, lng: 77 })
+  assert.equal((await t.setStatus(order, first, 'PICKED_UP')).status, 200)
+  for (const actor of [customer, restaurant]) assert.equal((await t.setStatus(order, actor, 'CANCELLED')).status, 409)
+  assert.equal((await t.setStatus(order, first, 'CANCELLED')).status, 403)
+
+  const admin = (await t.api('POST', '/api/auth/login', undefined, { email: 'admin@test.dev', password: 'admin-password' })).body
+  const { status, body } = await t.setStatus(order, admin, 'CANCELLED')
+  assert.deepEqual([status, body.status, body.payment_status], [200, 'CANCELLED', 'REFUND_DUE'])
+  assert.equal((await t.api('GET', `/api/riders/${first.id}`, first.token)).body.active_orders, 0)
+  assert.equal((await t.setStatus(order, first, 'DELIVERED')).status, 409)
 })
 
 test('race: a pickup at the moment the order is taken back has one clear result', async () => {

@@ -18,7 +18,8 @@ const TRANSITIONS: Record<Status, Partial<Record<Status, Role[]>>> = {
   PLACED: { ACCEPTED: ['restaurant'], CANCELLED: ['customer', 'restaurant'] },
   ACCEPTED: { READY: ['restaurant'], CANCELLED: ['customer', 'restaurant'] },
   READY: { PICKED_UP: ['rider'], CANCELLED: ['restaurant'] },
-  PICKED_UP: { DELIVERED: ['rider'] },
+  // Admins only: the way out when a rider disappears with the food.
+  PICKED_UP: { DELIVERED: ['rider'], CANCELLED: [] },
   DELIVERED: {},
   CANCELLED: {},
 }
@@ -298,7 +299,7 @@ export function orderRoutes(app: App) {
         summary: 'Move an order to its next status',
         description:
           'Restaurant: ACCEPTED (after payment), READY. Assigned rider: PICKED_UP, DELIVERED. ' +
-          'CANCELLED: customer until the food is READY, restaurant until pickup. Anything else returns 409.',
+          'CANCELLED: customer until the food is READY, restaurant until pickup, admin until delivery. Anything else returns 409.',
         params,
         body: z.object({ status: z.enum(STATUSES) }),
         response: { 200: orderSchema, ...errors },
